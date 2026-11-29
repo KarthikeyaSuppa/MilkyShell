@@ -51,13 +51,22 @@ Tauri outputs native Windows installers under `src-tauri/target/release/bundle/`
 - **Windows MSI Installer**: `src-tauri/target/release/bundle/msi/MilkyShell_1.0.0_x64_en-US.msi`
 - **Direct Executable**: `src-tauri/target/release/milkyshell.exe`
 
-Copy the `-setup.exe` (or `.msi`) to the target PC and run it—or upload the installer directly to a [GitHub Release](https://github.com/KarthikeyaSuppa/MilkyShell/releases) so any PC can download and install it cleanly.
+Copy the `-setup.exe` or `.msi` to the target PC and run it—or download directly from [GitHub Releases](https://github.com/KarthikeyaSuppa/MilkyShell/releases).
+
+### Uninstalling, Quitting & Reverting Back to Windows
+- **Uninstall (`.msi` or `-setup.exe`)**: Open **Windows Settings → Apps → Installed apps** (or *Control Panel → Programs and Features*), choose **MilkyShell**, and click **Uninstall**—or run the `.msi` again and select **Remove**.
+- **Quit anytime without rebooting**: Press `Ctrl + Alt + Q`, choose **Quit MilkyShell** in the top-gap or Start Menu **Power** menu, or right-click the MilkyShell system tray icon → **Restore Windows Taskbar & Quit**. Windows' native taskbar (`Shell_TrayWnd`) is immediately restored.
+- **Reboot behavior**: MilkyShell never modifies `Winlogon\Shell`. Restarting boots back into normal Windows 11 unless **Launch MilkyShell when Windows starts** is turned ON in **Start Menu → Settings (`⚙`)**.
 
 ### Controls, Hotkeys & Safety Hatch
 | Action | How |
 | --- | --- |
 | **Adjust single widget background** | Click any widget panel → drag the top-left transparency slider |
 | **Switch back to All Widgets** | Click empty wallpaper background or click the top-left target pill |
+| **Power Menu (Lock / Sleep / Shutdown / Quit)** | Click **Power** beside the top-left slider, or **⏻** in Start Menu |
+| **Window Switcher & Auto-Tiling** | Press `Alt + Tab` (or `Alt + \``) or click the **Switcher** icon on the dock |
+| **Show Desktop / Minimize Open Apps** | Click the **Monitor** button on the right side of the bottom pill dock |
+| **Background Apps & Hidden Tasks** | Click the **`^`** chevron in the bottom dock |
 | **Pin / Unpin / Focus / Close Dock Apps** | Right-click any app icon in the bottom pill dock or use the Start Menu |
 | **Temporarily show Windows taskbar** | Click the **Eye** icon on the right side of the bottom pill dock |
 | **Reload MilkyShell** | Press `Ctrl + Alt + R` or right-click the MilkyShell tray icon → `Reload MilkyShell` |
@@ -184,10 +193,21 @@ MilkyShell/
 
 ---
 
-## Roadmap
+## Feature & Fix Changelog (Roadmap)
 
-- [x] **Increment 1**: Milk-white `"hello"` boot curtain, top-gap layout, changeable glossy wallpaper & interactive Calendar
-- [x] **Increment 2**: Sticky Notes Hub with custom categories, Always-On Focus mode, floating notes & Auto-Arrange
-- [x] **Increment 3**: Editable docks, Start Menu `.exe` icon extraction, HTTP shortcuts & swappable modular slots
-- [x] **Increment 4**: Bottom pill taskbar with live opened windows, Windows GSMTC media controller, system tray & widget background-only transparency
-- [ ] **Increment 5**: Global `Alt+Tab` glossy window switcher & Win32 `SetWindowPos` auto-tiling layouts
+### Shipped in `v1.0.0` (`main`)
+- [x] **Milk-White Boot Curtain & Top-Gap Layout** — Calligraphic `"hello"` Lottie boot overlay gating readiness, `--top-gap` spacing, macOS-inspired gradient wallpapers & local image persistence.
+- [x] **Interactive Sticky Notes & Calendar** — Custom categories, Always-On Focus view, draggable/resizable floating sticky notes with Auto-Arrange, and compact month Calendar + daily reminders.
+- [x] **Customizable Docks & Win32 Icon Extraction** — Editable Left Tools Dock, swappable Top Modular Slot (`Quick Folders` / `Focus Timer` / `Mini Apps`), Web Shortcuts, and Bottom-Right Slot (`Wallpaper Studio` / `Custom Apps`) with `.exe`/`.lnk` icon extraction.
+- [x] **Bottom Pill Taskbar, GSMTC Media & Tray** — Merged pinned + live running desktop windows (right-click Pin/Unpin/Focus/Close), Start Menu app scanner, Windows GSMTC live playback/art controls, and Wi-Fi/volume/battery tray.
+- [x] **Fixes & Refinements (`v1.0.0`)** — Removed titlebar chrome (`WS_POPUP`), moved `--top-gap` date/clock & slider onto `desktop-canvas` (`HWND_BOTTOM`) so opened window Min/Max/Close controls stay unobstructed, widened slider by 48%, switched from whole-UI/OS-window opacity to click-to-select **background-only** widget glass transparency.
+
+### Windows 11 Controls & Hit-Test Fixes (`feat/windows-controls`)
+- [x] **Full Windows-Style Start Menu** — Added Quick Places strip, logged-in user badge, **Settings (`⚙`)** panel (with **Launch at Windows Startup** autostart toggle + Windows Settings shortcuts), and **Power (`⏻`)** menu (`Lock`, `Sleep`, `Sign out`, `Restart`, `Shut down`, `Quit MilkyShell`).
+- [x] **2-Page Quick Settings Control Center** — Added Wi-Fi SSID & toggle, Bluetooth radio toggle, Airplane mode, Accessibility submenu, Energy saver, Live captions, Night light, Mobile hotspot, Nearby sharing, Cast (`Win+K`), Project (`DisplaySwitch.exe`), Screen Brightness slider, and Volume + Sound output.
+- [x] **Dock Show Desktop & `^` Background Apps** — Added **Show Desktop** window minimize/restore toggle and `^` running background tasks/process manager (`End Task`, `Task Mgr`, `Startup Apps`).
+- [x] **Fixes Included** — Fixed `0×0` interactive hit-test bounding rects on `position: fixed` Quick Settings & Background Apps popovers, added COM apartment initialization for `ShellExecuteW`/`WinRT` radios, removed `PROCESS_VM_READ` denial on tray process listing, hid console flashes (`CREATE_NO_WINDOW`), and added **Power** menu right beside the top-left transparency slider.
+
+### Smart Window Switcher & Auto-Tiling (`feat/alt-tab-tiling`)
+- [x] **Global `Alt+Tab` Glossy Switcher** — Intercepts `Alt+Tab` via Win32 `WH_KEYBOARD_LL` (with `Alt+\`` fallback and bottom-dock trigger) to cycle live windows in a centered frosted glass switcher and reliably focus on release (`AttachThreadInput`).
+- [x] **Win32 `SetWindowPos` Auto-Tiling** — Added **Side by Side**, **Grid**, **Focus Split**, and **Cascade** layouts with `DWMWA_EXTENDED_FRAME_BOUNDS` invisible border compensation, respecting `--top-gap`, Far-Left Dock, and bottom pill taskbar bounds.
