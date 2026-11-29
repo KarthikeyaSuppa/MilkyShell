@@ -200,6 +200,11 @@ export async function restoreNativeTaskbar(): Promise<void> {
   await invoke("restore_native_taskbar");
 }
 
+export async function quitMilkyShell(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("quit_milkyshell");
+}
+
 export async function loadShellState(): Promise<ShellState> {
   if (!isTauriRuntime()) return DEFAULT_SHELL_STATE;
   const loaded = await invoke<Partial<ShellState>>("load_shell_state");

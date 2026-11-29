@@ -19,15 +19,17 @@ use windows::{
     },
     Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
     Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_FORMAT,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
+        AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
+        TerminateProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_TERMINATE,
     },
     Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClassLongPtrW, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
-        GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-        IsWindow, IsWindowVisible, PostMessageW, SendMessageTimeoutW, SetForegroundWindow,
-        ShowWindow, GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, ICON_BIG, ICON_SMALL2, SMTO_ABORTIFHUNG,
-        SW_MINIMIZE, SW_RESTORE, WM_CLOSE, WM_GETICON, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+        BringWindowToTop, EnumWindows, GetClassLongPtrW, GetClassNameW, GetForegroundWindow,
+        GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
+        SendMessageTimeoutW, SetForegroundWindow, ShowWindow, GCLP_HICON, GCLP_HICONSM,
+        GWL_EXSTYLE, ICON_BIG, ICON_SMALL2, SMTO_ABORTIFHUNG, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+        WM_CLOSE, WM_GETICON, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
     },
 };
 
@@ -438,7 +440,7 @@ pub fn enumerate_background_processes() -> Vec<BackgroundProcessInfo> {
 
                         if !ignored_procs.contains(proc_lower.as_str()) {
                             if let Ok(proc_h) = OpenProcess(
-                                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
+                                PROCESS_QUERY_LIMITED_INFORMATION,
                                 false,
                                 pid,
                             ) {
@@ -552,6 +554,30 @@ pub fn terminate_process_pid(pid: u32) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+pub fn force_focus_hwnd(hwnd: HWND) {
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+        let fg = GetForegroundWindow();
+        let fg_tid = if !fg.is_invalid() {
+            GetWindowThreadProcessId(fg, None)
+        } else {
+            0
+        };
+        let cur_tid = GetCurrentThreadId();
+        let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        if attached {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
+    }
+}
+
 pub fn focus_or_toggle_hwnd(hwnd_raw: isize) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     unsafe {
@@ -561,12 +587,11 @@ pub fn focus_or_toggle_hwnd(hwnd_raw: isize) -> Result<(), String> {
         }
         let fg = GetForegroundWindow();
         if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
-            let _ = SetForegroundWindow(hwnd);
+            force_focus_hwnd(hwnd);
         } else if fg == hwnd {
             let _ = ShowWindow(hwnd, SW_MINIMIZE);
         } else {
-            let _ = SetForegroundWindow(hwnd);
+            force_focus_hwnd(hwnd);
         }
     }
     Ok(())

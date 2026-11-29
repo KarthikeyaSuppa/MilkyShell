@@ -38,9 +38,15 @@ use windows_mgr::{
 };
 
 #[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
 use windows::{
     core::{w, PCWSTR},
     Win32::Foundation::{HWND, POINT},
+    Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    },
     Win32::UI::Shell::ShellExecuteW,
     Win32::UI::WindowsAndMessaging::{
         FindWindowW, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, SetWindowLongPtrW,
@@ -184,20 +190,30 @@ fn launch_target(target: String) -> Result<(), String> {
         let wide_op: Vec<u16> = "open\0".encode_utf16().collect();
         let wide_target: Vec<u16> = trimmed.encode_utf16().chain(std::iter::once(0)).collect();
         let res = unsafe {
-            ShellExecuteW(
+            let com_init =
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            let exec_res = ShellExecuteW(
                 None,
                 PCWSTR(wide_op.as_ptr()),
                 PCWSTR(wide_target.as_ptr()),
                 None,
                 None,
                 SW_SHOWNORMAL,
-            )
+            );
+            if com_init.is_ok() {
+                CoUninitialize();
+            }
+            exec_res
         };
         if (res.0 as isize) <= 32 {
-            Command::new("cmd")
-                .args(["/C", "start", "", trimmed])
-                .spawn()
-                .map_err(|e| format!("Failed launching '{trimmed}': {e}"))?;
+            let explorer_try = Command::new("explorer.exe").arg(trimmed).spawn();
+            if explorer_try.is_err() {
+                Command::new("cmd")
+                    .args(["/C", "start", "", trimmed])
+                    .creation_flags(0x0800_0000)
+                    .spawn()
+                    .map_err(|e| format!("Failed launching '{trimmed}': {e}"))?;
+            }
         }
     }
 
@@ -239,6 +255,12 @@ fn signal_boot_first_frame() {
 #[tauri::command]
 fn restore_native_taskbar() {
     set_native_taskbar_visible(true);
+}
+
+#[tauri::command]
+fn quit_milkyshell(app: tauri::AppHandle) {
+    set_native_taskbar_visible(true);
+    app.exit(0);
 }
 
 fn hydrate_shell_state_icons(state: &mut ShellState) {
@@ -712,6 +734,7 @@ pub fn run() {
             is_boot_complete,
             signal_boot_first_frame,
             restore_native_taskbar,
+            quit_milkyshell,
             load_shell_state,
             save_shell_state,
             extract_exe_icon,

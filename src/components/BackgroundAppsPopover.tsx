@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { RefObject, useCallback, useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import {
   Activity,
@@ -20,6 +20,7 @@ import { BackgroundProcessInfo } from "../types/shell";
 import { AppGlyph } from "./AppGlyph";
 
 interface BackgroundAppsPopoverProps {
+  panelRef?: RefObject<HTMLDivElement | null>;
   onClose: () => void;
   onLayoutSync: () => void;
 }
@@ -27,6 +28,7 @@ interface BackgroundAppsPopoverProps {
 const SPRING_SPEC = { type: "spring" as const, stiffness: 380, damping: 28 };
 
 export function BackgroundAppsPopover({
+  panelRef,
   onClose,
   onLayoutSync,
 }: BackgroundAppsPopoverProps) {
@@ -50,6 +52,7 @@ export function BackgroundAppsPopover({
 
   return (
     <motion.div
+      ref={panelRef}
       initial={{ opacity: 0, y: 12, scale: 0.96 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: 10, scale: 0.96 }}
