@@ -34,7 +34,9 @@ use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use windows_mgr::{
     close_hwnd, enumerate_background_processes, enumerate_open_windows, focus_or_toggle_hwnd,
-    terminate_process_pid, toggle_show_desktop_windows, BackgroundProcessInfo, OpenWindowInfo,
+    focus_window_strict_hwnd, start_alt_tab_hook, stop_alt_tab_hook, terminate_process_pid,
+    tile_open_windows_on_monitor, toggle_show_desktop_windows, BackgroundProcessInfo,
+    OpenWindowInfo,
 };
 
 #[cfg(target_os = "windows")]
@@ -158,6 +160,7 @@ fn assert_window_bottom(window: &WebviewWindow) {
 struct ShellCleanupGuard;
 impl Drop for ShellCleanupGuard {
     fn drop(&mut self) {
+        stop_alt_tab_hook();
         set_native_taskbar_visible(true);
     }
 }
@@ -259,6 +262,7 @@ fn restore_native_taskbar() {
 
 #[tauri::command]
 fn quit_milkyshell(app: tauri::AppHandle) {
+    stop_alt_tab_hook();
     set_native_taskbar_visible(true);
     app.exit(0);
 }
@@ -352,6 +356,16 @@ async fn list_open_windows() -> Result<Vec<OpenWindowInfo>, String> {
 #[tauri::command]
 fn focus_or_toggle_window(hwnd: isize) -> Result<(), String> {
     focus_or_toggle_hwnd(hwnd)
+}
+
+#[tauri::command]
+fn focus_window_strict(hwnd: isize) -> Result<(), String> {
+    focus_window_strict_hwnd(hwnd)
+}
+
+#[tauri::command]
+fn tile_open_windows(app: tauri::AppHandle, layout: String) -> Result<usize, String> {
+    tile_open_windows_on_monitor(&app, &layout)
 }
 
 #[tauri::command]
@@ -615,6 +629,7 @@ pub fn run() {
 
     let default_panic = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        stop_alt_tab_hook();
         set_native_taskbar_visible(true);
         default_panic(info);
     }));
@@ -687,6 +702,7 @@ pub fn run() {
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "reload" => reload_shell_windows(app, &runtime_for_tray),
                     "quit" => {
+                        stop_alt_tab_hook();
                         set_native_taskbar_visible(true);
                         app.exit(0);
                     }
@@ -701,11 +717,14 @@ pub fn run() {
                 Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyQ);
             let reload_shortcut =
                 Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyR);
+            let switcher_shortcut =
+                Shortcut::new(Some(Modifiers::ALT), Code::Backquote);
 
             let _ = app
                 .global_shortcut()
                 .on_shortcut(quit_shortcut, |app, _shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
+                        stop_alt_tab_hook();
                         set_native_taskbar_visible(true);
                         app.exit(0);
                     }
@@ -720,10 +739,21 @@ pub fn run() {
                     }
                 });
 
+            let _ = app
+                .global_shortcut()
+                .on_shortcut(switcher_shortcut, |app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        let _ = app.emit_to("shell-bar", "milkyshell:toggle-switcher", true);
+                    }
+                });
+
+            start_alt_tab_hook(app.handle().clone());
+
             Ok(())
         })
         .on_window_event(|_window, event| {
             if let WindowEvent::Destroyed = event {
+                stop_alt_tab_hook();
                 set_native_taskbar_visible(true);
             }
         })
@@ -742,6 +772,8 @@ pub fn run() {
             list_installed_apps,
             list_open_windows,
             focus_or_toggle_window,
+            focus_window_strict,
+            tile_open_windows,
             close_window_by_hwnd,
             toggle_show_desktop,
             list_background_processes,

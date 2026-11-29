@@ -9,6 +9,7 @@ import {
   PowerAction,
   ShellState,
   SystemStatusInfo,
+  TileLayout,
 } from "../types/shell";
 
 export const DEFAULT_SHELL_STATE: ShellState = {
@@ -308,6 +309,16 @@ export async function listOpenWindows(): Promise<OpenWindowInfo[]> {
 export async function focusOrToggleWindow(hwnd: number): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("focus_or_toggle_window", { hwnd });
+}
+
+export async function focusWindowStrict(hwnd: number): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("focus_window_strict", { hwnd });
+}
+
+export async function tileOpenWindows(layout: TileLayout): Promise<number> {
+  if (!isTauriRuntime()) return 0;
+  return await invoke<number>("tile_open_windows", { layout });
 }
 
 export async function closeWindowByHwnd(hwnd: number): Promise<void> {
