@@ -5,10 +5,12 @@ import {
   Battery,
   BatteryCharging,
   Cable,
+  ChevronUp,
   Disc3,
   ExternalLink,
   Eye,
   LayoutGrid,
+  Monitor,
   Pause,
   Pin,
   PinOff,
@@ -38,8 +40,7 @@ import {
   saveShellState,
   setOverlayClickthrough,
   setOverlayInteractiveRects,
-  setSystemVolume,
-  toggleSystemMute,
+  toggleShowDesktop,
 } from "../lib/tauri";
 import {
   DockAppItem,
@@ -51,6 +52,8 @@ import {
   TransparencyWidgetId,
 } from "../types/shell";
 import { AppGlyph } from "./AppGlyph";
+import { BackgroundAppsPopover } from "./BackgroundAppsPopover";
+import { QuickSettingsPopover } from "./QuickSettingsPopover";
 import { StartMenuPopover } from "./StartMenuPopover";
 
 const SPRING_SPEC = { type: "spring" as const, stiffness: 380, damping: 28 };
@@ -86,6 +89,8 @@ export function ShellOverlay() {
   const [taskbarVisibleHint, setTaskbarVisibleHint] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [trayOpen, setTrayOpen] = useState(false);
+  const [bgTrayOpen, setBgTrayOpen] = useState(false);
+  const [desktopShown, setDesktopShown] = useState(false);
   const [contextMenu, setContextMenu] = useState<DockContextState | null>(null);
 
   // Live Increment 4 + Windows Tracking State
@@ -101,11 +106,19 @@ export function ShellOverlay() {
   const [sysStatus, setSysStatus] = useState<SystemStatusInfo>({
     isConnected: true,
     connectionType: "wifi",
+    wifiSsid: "",
+    wifiEnabled: true,
+    bluetoothSupported: false,
+    bluetoothEnabled: false,
+    energySaverActive: false,
+    brightnessSupported: false,
+    brightnessPercent: 100,
     hasBattery: false,
     batteryPercent: 100,
     isCharging: false,
     volumePercent: 65,
     isMuted: false,
+    username: "User",
   });
 
   // Live background-only transparency sync from DesktopCanvas HUD slider
@@ -115,6 +128,7 @@ export function ShellOverlay() {
   const navRef = useRef<HTMLElement | null>(null);
   const popupRef = useRef<HTMLDivElement | null>(null);
   const trayRef = useRef<HTMLDivElement | null>(null);
+  const bgTrayRef = useRef<HTMLDivElement | null>(null);
   const ctxRef = useRef<HTMLDivElement | null>(null);
 
   const syncInteractiveRects = useCallback(() => {
@@ -127,6 +141,7 @@ export function ShellOverlay() {
       navRef.current,
       popupRef.current,
       trayRef.current,
+      bgTrayRef.current,
       ctxRef.current,
     ]) {
       if (!el) continue;
@@ -250,6 +265,7 @@ export function ShellOverlay() {
       navRef.current,
       popupRef.current,
       trayRef.current,
+      bgTrayRef.current,
       ctxRef.current,
     ]) {
       if (el) observer.observe(el);
@@ -266,6 +282,7 @@ export function ShellOverlay() {
     bootComplete,
     drawerOpen,
     trayOpen,
+    bgTrayOpen,
     contextMenu,
     shellState.pinnedApps.length,
     openWindows.length,
@@ -352,6 +369,7 @@ export function ShellOverlay() {
     e.preventDefault();
     setDrawerOpen(false);
     setTrayOpen(false);
+    setBgTrayOpen(false);
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const center = rect.left + rect.width / 2;
     const clampedX = Math.max(120, Math.min(window.innerWidth - 120, center));
@@ -507,153 +525,41 @@ export function ShellOverlay() {
           )}
         </AnimatePresence>
 
-        {/* System Quick Settings Popover (Volume, Network, Battery) */}
+        {/* ^ Up-Arrow Background Tasks & Tray Overflow Popover */}
         <AnimatePresence>
-          {bootComplete && trayOpen && (
-            <motion.div
-              ref={trayRef}
-              initial={{ opacity: 0, y: 12, scale: 0.96 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 10, scale: 0.96 }}
-              transition={SPRING_SPEC}
-              onAnimationComplete={syncInteractiveRects}
-              className="glossy-panel-dark specular-sheen"
-              style={{
-                position: "fixed",
-                bottom: "calc(var(--taskbar-height) + 22px)",
-                right: 24,
-                pointerEvents: "auto",
-                width: 260,
-                borderRadius: 20,
-                padding: 14,
-                display: "flex",
-                flexDirection: "column",
-                gap: 12,
-              }}
-            >
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  fontSize: 12.5,
-                  fontWeight: 700,
-                }}
-              >
-                <span>Quick System Controls</span>
-                <span style={{ fontSize: 10.5, color: "rgba(255,255,255,0.6)" }}>
-                  {sysStatus.isConnected
-                    ? sysStatus.connectionType === "wifi"
-                      ? "Wi-Fi Connected"
-                      : "Ethernet Online"
-                    : "Offline"}
-                </span>
-              </div>
-
-              {/* Master Volume Control */}
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 10,
-                  padding: "8px 10px",
-                  borderRadius: 14,
-                  background: "rgba(255,255,255,0.08)",
-                  border: "1px solid rgba(255,255,255,0.14)",
-                }}
-              >
-                <button
-                  onClick={() => {
-                    void toggleSystemMute().then((muted) =>
-                      setSysStatus((prev) => ({ ...prev, isMuted: muted }))
-                    );
-                  }}
-                  title={sysStatus.isMuted ? "Unmute" : "Mute"}
-                  style={{
-                    width: 26,
-                    height: 26,
-                    borderRadius: 999,
-                    border: "none",
-                    background: "rgba(255,255,255,0.14)",
-                    color: "#ffffff",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    cursor: "pointer",
-                  }}
-                >
-                  {sysStatus.isMuted || sysStatus.volumePercent === 0 ? (
-                    <VolumeX size={14} />
-                  ) : (
-                    <Volume2 size={14} />
-                  )}
-                </button>
-
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={sysStatus.isMuted ? 0 : sysStatus.volumePercent}
-                  onChange={(e) => {
-                    const next = Number(e.target.value);
-                    setSysStatus((prev) => ({
-                      ...prev,
-                      volumePercent: next,
-                      isMuted: next === 0,
-                    }));
-                    void setSystemVolume(next);
-                  }}
-                  className="milk-slider"
-                  style={{ flex: 1 }}
-                />
-
-                <span
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
-                    fontWeight: 650,
-                    minWidth: 32,
-                    textAlign: "right",
-                  }}
-                >
-                  {sysStatus.isMuted ? "0%" : `${sysStatus.volumePercent}%`}
-                </span>
-              </div>
-
-              {sysStatus.hasBattery && (
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    fontSize: 11.5,
-                    color: "rgba(255,255,255,0.82)",
-                    padding: "4px 4px 0",
-                  }}
-                >
-                  <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    {sysStatus.isCharging ? (
-                      <BatteryCharging size={14} color="#4ade80" />
-                    ) : (
-                      <Battery size={14} />
-                    )}
-                    {sysStatus.isCharging ? "Charging" : "On Battery"}
-                  </span>
-                  <span style={{ fontWeight: 700 }}>
-                    {sysStatus.batteryPercent}%
-                  </span>
-                </div>
-              )}
-            </motion.div>
+          {bootComplete && bgTrayOpen && (
+            <div ref={bgTrayRef}>
+              <BackgroundAppsPopover
+                onClose={() => setBgTrayOpen(false)}
+                onLayoutSync={syncInteractiveRects}
+              />
+            </div>
           )}
         </AnimatePresence>
 
-        {/* Full Start Menu Popover */}
+        {/* Full 2-Page Windows 11 Quick Settings Control Center */}
+        <AnimatePresence>
+          {bootComplete && trayOpen && (
+            <div ref={trayRef}>
+              <QuickSettingsPopover
+                sysStatus={sysStatus}
+                onPatchStatus={(patch) =>
+                  setSysStatus((prev) => ({ ...prev, ...patch }))
+                }
+                onClose={() => setTrayOpen(false)}
+                onLayoutSync={syncInteractiveRects}
+              />
+            </div>
+          )}
+        </AnimatePresence>
+
+        {/* Full Start Menu Popover (Apps + Quick Places + Settings/Autostart + Power) */}
         <AnimatePresence>
           {bootComplete && drawerOpen && (
             <div ref={popupRef}>
               <StartMenuPopover
                 pinnedApps={shellState.pinnedApps}
+                username={sysStatus.username}
                 onClose={() => setDrawerOpen(false)}
                 onTogglePinApp={handleTogglePinApp}
                 onLayoutSync={syncInteractiveRects}
@@ -700,9 +606,10 @@ export function ShellOverlay() {
             onClick={() => {
               setContextMenu(null);
               setTrayOpen(false);
+              setBgTrayOpen(false);
               setDrawerOpen((v) => !v);
             }}
-            title="Start Menu (Pin & Launch Apps)"
+            title="Start Menu (Apps, Settings & Power)"
             style={{
               width: 40,
               height: 40,
@@ -922,14 +829,50 @@ export function ShellOverlay() {
             )}
           </div>
 
-          {/* Increment 4: Live System Tray (Wi-Fi, Volume, Battery — No Redundant Clock!) */}
+          {/* ^ Up-Arrow Button: Running Background Apps & Hidden Tasks */}
           <button
             onClick={() => {
               setContextMenu(null);
               setDrawerOpen(false);
+              setTrayOpen(false);
+              setBgTrayOpen((v) => !v);
+            }}
+            title="Show Background Apps & Tasks"
+            style={{
+              width: 30,
+              height: 36,
+              borderRadius: 999,
+              border: "1px solid rgba(255,255,255,0.16)",
+              background: bgTrayOpen
+                ? "rgba(255,255,255,0.2)"
+                : "rgba(255,255,255,0.08)",
+              color: "#ffffff",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              cursor: "pointer",
+              padding: 0,
+              flexShrink: 0,
+            }}
+          >
+            <ChevronUp
+              size={15}
+              style={{
+                transform: bgTrayOpen ? "rotate(180deg)" : "none",
+                transition: "transform 0.16s ease",
+              }}
+            />
+          </button>
+
+          {/* Increment 4: Live Quick Settings Pill (Wi-Fi, Volume, Battery) */}
+          <button
+            onClick={() => {
+              setContextMenu(null);
+              setDrawerOpen(false);
+              setBgTrayOpen(false);
               setTrayOpen((v) => !v);
             }}
-            title="System Controls (Volume, Network, Battery)"
+            title="Quick Settings (Wi-Fi, Bluetooth, Brightness, Volume, Power)"
             style={{
               height: 36,
               display: "flex",
@@ -977,6 +920,40 @@ export function ShellOverlay() {
               </div>
             )}
           </button>
+
+          {/* Show Desktop Button (Minimize / Restore all OS windows cleanly) */}
+          <motion.button
+            whileHover={{ scale: 1.07 }}
+            whileTap={{ scale: 0.94 }}
+            transition={SPRING_SPEC}
+            onClick={() => {
+              setContextMenu(null);
+              void toggleShowDesktop().then((shown) => setDesktopShown(shown));
+            }}
+            title={
+              desktopShown
+                ? "Restore Minimized Windows"
+                : "Show Desktop (Minimize Open Windows)"
+            }
+            style={{
+              height: 36,
+              padding: "0 10px",
+              borderRadius: 999,
+              border: desktopShown
+                ? "1px solid rgba(96, 205, 255, 0.72)"
+                : "1px solid rgba(255,255,255,0.2)",
+              background: desktopShown
+                ? "rgba(76, 194, 255, 0.28)"
+                : "rgba(255,255,255,0.1)",
+              color: "#ffffff",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              cursor: "pointer",
+            }}
+          >
+            <Monitor size={14} />
+          </motion.button>
 
           <motion.button
             whileHover={{ scale: 1.07 }}

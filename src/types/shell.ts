@@ -110,12 +110,33 @@ export interface MediaSessionInfo {
 export interface SystemStatusInfo {
   isConnected: boolean;
   connectionType: "wifi" | "ethernet" | "offline";
+  wifiSsid: string;
+  wifiEnabled: boolean;
+  bluetoothSupported: boolean;
+  bluetoothEnabled: boolean;
+  energySaverActive: boolean;
+  brightnessSupported: boolean;
+  brightnessPercent: number;
   hasBattery: boolean;
   batteryPercent: number;
   isCharging: boolean;
   volumePercent: number;
   isMuted: boolean;
+  username: string;
 }
+
+export interface BackgroundProcessInfo {
+  pid: number;
+  name: string;
+  processName: string;
+  exePath: string;
+  memoryMb: number;
+  iconDataUrl: string | null;
+  hwnd: number | null;
+  windowTitle: string | null;
+}
+
+export type PowerAction = "lock" | "sleep" | "hibernate" | "signout" | "restart" | "shutdown";
 
 export interface ShellState {
   wallpaperMode: "preset" | "custom";

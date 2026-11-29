@@ -1,15 +1,36 @@
 use serde::{Deserialize, Serialize};
+use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 
 #[cfg(target_os = "windows")]
 use windows::{
+    core::GUID,
+    Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState},
     Networking::Connectivity::{NetworkConnectivityLevel, NetworkInformation},
+    System::Power::{EnergySaverStatus, PowerManager},
+    Win32::Devices::Display::{
+        DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
+        GetPhysicalMonitorsFromHMONITOR, SetMonitorBrightness, PHYSICAL_MONITOR,
+    },
+    Win32::Foundation::{HANDLE, POINT},
+    Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY},
     Win32::Media::Audio::{
         eConsole, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator,
+    },
+    Win32::NetworkManagement::WiFi::{
+        wlan_interface_state_connected, wlan_intf_opcode_current_connection, WlanCloseHandle,
+        WlanEnumInterfaces, WlanFreeMemory, WlanOpenHandle, WlanQueryInterface,
+        WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO_LIST,
     },
     Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
     },
-    Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
+    Win32::System::Power::{GetSystemPowerStatus, SetSuspendState, SYSTEM_POWER_STATUS},
+    Win32::System::Shutdown::{ExitWindowsEx, LockWorkStation, EWX_LOGOFF, SHUTDOWN_REASON},
+    Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+        VK_LWIN,
+    },
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -17,11 +38,19 @@ use windows::{
 pub struct SystemStatusInfo {
     pub is_connected: bool,
     pub connection_type: String, // "wifi" | "ethernet" | "offline"
+    pub wifi_ssid: String,
+    pub wifi_enabled: bool,
+    pub bluetooth_supported: bool,
+    pub bluetooth_enabled: bool,
+    pub energy_saver_active: bool,
+    pub brightness_supported: bool,
+    pub brightness_percent: u8,
     pub has_battery: bool,
     pub battery_percent: u8,
     pub is_charging: bool,
     pub volume_percent: u8,
     pub is_muted: bool,
+    pub username: String,
 }
 
 impl Default for SystemStatusInfo {
@@ -29,13 +58,27 @@ impl Default for SystemStatusInfo {
         Self {
             is_connected: true,
             connection_type: "wifi".to_string(),
+            wifi_ssid: String::new(),
+            wifi_enabled: true,
+            bluetooth_supported: false,
+            bluetooth_enabled: false,
+            energy_saver_active: false,
+            brightness_supported: false,
+            brightness_percent: 100,
             has_battery: false,
             battery_percent: 100,
             is_charging: false,
             volume_percent: 65,
             is_muted: false,
+            username: "User".to_string(),
         }
     }
+}
+
+static WMI_BRIGHTNESS_CACHE: OnceLock<Mutex<Option<(bool, u8)>>> = OnceLock::new();
+
+fn wmi_brightness_cache() -> &'static Mutex<Option<(bool, u8)>> {
+    WMI_BRIGHTNESS_CACHE.get_or_init(|| Mutex::new(None))
 }
 
 #[cfg(target_os = "windows")]
@@ -65,12 +108,271 @@ fn read_connectivity() -> (bool, String) {
 }
 
 #[cfg(target_os = "windows")]
+fn read_wifi_ssid() -> String {
+    unsafe {
+        let mut neg_version = 0u32;
+        let mut handle = HANDLE::default();
+        if WlanOpenHandle(2, None, &mut neg_version, &mut handle) != 0 {
+            return String::new();
+        }
+
+        let mut list_ptr: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
+        let mut ssid_out = String::new();
+
+        if WlanEnumInterfaces(handle, None, &mut list_ptr) == 0 && !list_ptr.is_null() {
+            let list = &*list_ptr;
+            let count = list.dwNumberOfItems as usize;
+            let base = list.InterfaceInfo.as_ptr();
+            for idx in 0..count {
+                let info = &*base.add(idx);
+                if info.isState == wlan_interface_state_connected {
+                    let mut data_size = 0u32;
+                    let mut conn_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
+                    let guid: GUID = info.InterfaceGuid;
+                    if WlanQueryInterface(
+                        handle,
+                        &guid,
+                        wlan_intf_opcode_current_connection,
+                        None,
+                        &mut data_size,
+                        &mut conn_ptr,
+                        None,
+                    ) == 0
+                        && !conn_ptr.is_null()
+                    {
+                        let attrs = &*(conn_ptr as *const WLAN_CONNECTION_ATTRIBUTES);
+                        let raw_ssid = &attrs.wlanAssociationAttributes.dot11Ssid;
+                        let len = (raw_ssid.uSSIDLength as usize).min(raw_ssid.ucSSID.len());
+                        ssid_out = String::from_utf8_lossy(&raw_ssid.ucSSID[..len])
+                            .trim()
+                            .to_string();
+                        WlanFreeMemory(conn_ptr);
+                        if !ssid_out.is_empty() {
+                            break;
+                        }
+                    }
+                }
+            }
+            WlanFreeMemory(list_ptr as *const _);
+        }
+
+        let _ = WlanCloseHandle(handle, None);
+        ssid_out
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_radios_state() -> (bool, bool, bool) {
+    let mut wifi_on = true;
+    let mut bt_supported = false;
+    let mut bt_on = false;
+
+    if let Ok(op) = Radio::GetRadiosAsync() {
+        if let Ok(radios) = op.get() {
+            for r in radios {
+                let Ok(kind) = r.Kind() else { continue };
+                let is_on = r.State().map(|s| s == RadioState::On).unwrap_or(false);
+                if kind == RadioKind::WiFi {
+                    wifi_on = is_on;
+                } else if kind == RadioKind::Bluetooth {
+                    bt_supported = true;
+                    bt_on = is_on;
+                }
+            }
+        }
+    }
+
+    (wifi_on, bt_supported, bt_on)
+}
+
+#[cfg(target_os = "windows")]
+fn toggle_radio_kind(target_kind: RadioKind) -> Result<bool, String> {
+    if let Ok(access_op) = Radio::RequestAccessAsync() {
+        let access = access_op.get().map_err(|e| e.to_string())?;
+        if access != RadioAccessStatus::Allowed {
+            return Err("Radio access denied by Windows privacy settings".to_string());
+        }
+    }
+
+    let radios = Radio::GetRadiosAsync()
+        .map_err(|e| e.to_string())?
+        .get()
+        .map_err(|e| e.to_string())?;
+
+    for radio in radios {
+        if radio.Kind().ok() == Some(target_kind) {
+            let current_on = radio.State().map(|s| s == RadioState::On).unwrap_or(false);
+            let next_state = if current_on {
+                RadioState::Off
+            } else {
+                RadioState::On
+            };
+            radio
+                .SetStateAsync(next_state)
+                .map_err(|e| e.to_string())?
+                .get()
+                .map_err(|e| e.to_string())?;
+            return Ok(!current_on);
+        }
+    }
+
+    Err("No matching hardware radio adapter found".to_string())
+}
+
+pub fn toggle_bluetooth_radio() -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        toggle_radio_kind(RadioKind::Bluetooth)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(false)
+    }
+}
+
+pub fn toggle_wifi_radio() -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        toggle_radio_kind(RadioKind::WiFi)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(false)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_dxva_brightness() -> Option<u8> {
+    unsafe {
+        let hmon = MonitorFromPoint(POINT { x: 8, y: 8 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut count = 0u32;
+        if GetNumberOfPhysicalMonitorsFromHMONITOR(hmon, &mut count).is_err() || count == 0 {
+            return None;
+        }
+        let mut monitors = vec![PHYSICAL_MONITOR::default(); count as usize];
+        if GetPhysicalMonitorsFromHMONITOR(hmon, &mut monitors).is_err() {
+            return None;
+        }
+        let mut min_b = 0u32;
+        let mut cur_b = 0u32;
+        let mut max_b = 0u32;
+        let ok = GetMonitorBrightness(
+            monitors[0].hPhysicalMonitor,
+            &mut min_b,
+            &mut cur_b,
+            &mut max_b,
+        ) != 0;
+        let _ = DestroyPhysicalMonitors(&monitors);
+
+        if ok && max_b > min_b {
+            let pct = (((cur_b.saturating_sub(min_b)) as f32 / (max_b - min_b) as f32) * 100.0)
+                .round()
+                .clamp(0.0, 100.0) as u8;
+            Some(pct)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_brightness_cached() -> (bool, u8) {
+    if let Some(pct) = read_dxva_brightness() {
+        return (true, pct);
+    }
+
+    if let Ok(guard) = wmi_brightness_cache().lock() {
+        if let Some(cached) = *guard {
+            return cached;
+        }
+    }
+
+    // One-time WMI check for built-in laptop panels so we don't spawn PowerShell in polling loops
+    let output = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            "(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty CurrentBrightness)",
+        ])
+        .output();
+
+    let resolved = match output {
+        Ok(out) if out.status.success() => {
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if let Ok(val) = text.parse::<u8>() {
+                (true, val.min(100))
+            } else {
+                (false, 100)
+            }
+        }
+        _ => (false, 100),
+    };
+
+    if let Ok(mut guard) = wmi_brightness_cache().lock() {
+        *guard = Some(resolved);
+    }
+    resolved
+}
+
+pub fn set_monitor_brightness(percent: u8) -> Result<u8, String> {
+    let clamped = percent.clamp(0, 100);
+    #[cfg(target_os = "windows")]
+    {
+        let mut applied_dxva = false;
+        unsafe {
+            let hmon = MonitorFromPoint(POINT { x: 8, y: 8 }, MONITOR_DEFAULTTOPRIMARY);
+            let mut count = 0u32;
+            if GetNumberOfPhysicalMonitorsFromHMONITOR(hmon, &mut count).is_ok() && count > 0 {
+                let mut monitors = vec![PHYSICAL_MONITOR::default(); count as usize];
+                if GetPhysicalMonitorsFromHMONITOR(hmon, &mut monitors).is_ok() {
+                    let mut min_b = 0u32;
+                    let mut cur_b = 0u32;
+                    let mut max_b = 0u32;
+                    if GetMonitorBrightness(
+                        monitors[0].hPhysicalMonitor,
+                        &mut min_b,
+                        &mut cur_b,
+                        &mut max_b,
+                    ) != 0
+                        && max_b > min_b
+                    {
+                        let target = min_b + (((max_b - min_b) as f32) * (clamped as f32 / 100.0)).round() as u32;
+                        if SetMonitorBrightness(monitors[0].hPhysicalMonitor, target) != 0 {
+                            applied_dxva = true;
+                        }
+                    }
+                    let _ = DestroyPhysicalMonitors(&monitors);
+                }
+            }
+        }
+
+        if !applied_dxva {
+            let script = format!(
+                "$m = Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue; if ($m) {{ $m.WmiSetBrightness(1, {clamped}) | Out-Null }}"
+            );
+            let status = Command::new("powershell")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+                .status()
+                .map_err(|e| format!("Failed updating WMI brightness: {e}"))?;
+            if !status.success() {
+                return Err("Brightness adjustment is not supported on this display".to_string());
+            }
+            if let Ok(mut guard) = wmi_brightness_cache().lock() {
+                *guard = Some((true, clamped));
+            }
+        }
+    }
+    Ok(clamped)
+}
+
+#[cfg(target_os = "windows")]
 fn read_battery() -> (bool, u8, bool) {
     let mut sps = SYSTEM_POWER_STATUS::default();
     if unsafe { GetSystemPowerStatus(&mut sps).is_err() } {
         return (false, 100, false);
     }
-    // BatteryFlag == 128 indicates no system battery (desktop PC)
     let has_battery = (sps.BatteryFlag & 128) == 0 && sps.BatteryFlag != 255;
     let pct = if sps.BatteryLifePercent <= 100 {
         sps.BatteryLifePercent
@@ -111,9 +413,23 @@ where
 }
 
 pub fn fetch_system_status() -> SystemStatusInfo {
+    let username = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_else(|_| "User".to_string());
+
     #[cfg(target_os = "windows")]
     {
         let (is_connected, connection_type) = read_connectivity();
+        let wifi_ssid = if connection_type == "wifi" {
+            read_wifi_ssid()
+        } else {
+            String::new()
+        };
+        let (wifi_enabled, bluetooth_supported, bluetooth_enabled) = read_radios_state();
+        let energy_saver_active = PowerManager::EnergySaverStatus()
+            .map(|st| st == EnergySaverStatus::On)
+            .unwrap_or(false);
+        let (brightness_supported, brightness_percent) = read_brightness_cached();
         let (has_battery, battery_percent, is_charging) = read_battery();
         let (volume_percent, is_muted) = with_audio_endpoint(|vol| unsafe {
             let scalar = vol.GetMasterVolumeLevelScalar().unwrap_or(0.5);
@@ -125,17 +441,28 @@ pub fn fetch_system_status() -> SystemStatusInfo {
         SystemStatusInfo {
             is_connected,
             connection_type,
+            wifi_ssid,
+            wifi_enabled,
+            bluetooth_supported,
+            bluetooth_enabled,
+            energy_saver_active,
+            brightness_supported,
+            brightness_percent,
             has_battery,
             battery_percent,
             is_charging,
             volume_percent,
             is_muted,
+            username,
         }
     }
 
     #[cfg(not(target_os = "windows"))]
     {
-        SystemStatusInfo::default()
+        SystemStatusInfo {
+            username,
+            ..SystemStatusInfo::default()
+        }
     }
 }
 
@@ -169,4 +496,69 @@ pub fn toggle_master_mute() -> Result<bool, String> {
     {
         Ok(false)
     }
+}
+
+pub fn perform_power_action(action: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        match action {
+            "lock" => unsafe {
+                LockWorkStation().map_err(|e| format!("Failed locking workstation: {e}"))?;
+            },
+            "sleep" => unsafe {
+                let _ = SetSuspendState(false, false, false);
+            },
+            "hibernate" => unsafe {
+                let _ = SetSuspendState(true, false, false);
+            },
+            "signout" => unsafe {
+                ExitWindowsEx(EWX_LOGOFF, SHUTDOWN_REASON(0))
+                    .map_err(|e| format!("Failed signing out: {e}"))?;
+            },
+            "restart" => {
+                Command::new("shutdown")
+                    .args(["/r", "/t", "0"])
+                    .spawn()
+                    .map_err(|e| format!("Failed restarting PC: {e}"))?;
+            },
+            "shutdown" => {
+                Command::new("shutdown")
+                    .args(["/s", "/t", "0"])
+                    .spawn()
+                    .map_err(|e| format!("Failed shutting down PC: {e}"))?;
+            },
+            _ => return Err(format!("Unsupported power action: {action}")),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = action;
+    Ok(())
+}
+
+/// Sends Windows' native `Win + K` keystroke to open the Windows 11 Cast flyout.
+pub fn send_win_cast_shortcut() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        let vk_k = VIRTUAL_KEY(0x4B);
+        let mk_key = |vk: VIRTUAL_KEY, flags| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        let inputs = [
+            mk_key(VK_LWIN, Default::default()),
+            mk_key(vk_k, Default::default()),
+            mk_key(vk_k, KEYEVENTF_KEYUP),
+            mk_key(VK_LWIN, KEYEVENTF_KEYUP),
+        ];
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+    Ok(())
 }

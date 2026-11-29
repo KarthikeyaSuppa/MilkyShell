@@ -20,15 +20,21 @@ use std::sync::{
 };
 use std::thread;
 use std::time::Duration;
-use system::{fetch_system_status, set_master_volume, toggle_master_mute, SystemStatusInfo};
+use system::{
+    fetch_system_status, perform_power_action, send_win_cast_shortcut, set_master_volume,
+    set_monitor_brightness, toggle_bluetooth_radio, toggle_master_mute, toggle_wifi_radio,
+    SystemStatusInfo,
+};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
     Emitter, Manager, WebviewWindow, WindowEvent,
 };
+use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use windows_mgr::{
-    close_hwnd, enumerate_open_windows, focus_or_toggle_hwnd, OpenWindowInfo,
+    close_hwnd, enumerate_background_processes, enumerate_open_windows, focus_or_toggle_hwnd,
+    terminate_process_pid, toggle_show_desktop_windows, BackgroundProcessInfo, OpenWindowInfo,
 };
 
 #[cfg(target_os = "windows")]
@@ -332,6 +338,47 @@ fn close_window_by_hwnd(hwnd: isize) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn toggle_show_desktop() -> bool {
+    toggle_show_desktop_windows()
+}
+
+#[tauri::command]
+async fn list_background_processes() -> Result<Vec<BackgroundProcessInfo>, String> {
+    tauri::async_runtime::spawn_blocking(enumerate_background_processes)
+        .await
+        .map_err(|e| format!("Failed listing background processes: {e}"))
+}
+
+#[tauri::command]
+async fn terminate_background_process(pid: u32) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || terminate_process_pid(pid))
+        .await
+        .map_err(|e| format!("Process termination error: {e}"))?
+}
+
+#[tauri::command]
+fn get_autostart_enabled(app: tauri::AppHandle) -> bool {
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+fn set_autostart_enabled(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
+    let mgr = app.autolaunch();
+    if enabled {
+        mgr.enable().map_err(|e| format!("Failed enabling autostart: {e}"))?;
+    } else {
+        mgr.disable().map_err(|e| format!("Failed disabling autostart: {e}"))?;
+    }
+    Ok(mgr.is_enabled().unwrap_or(enabled))
+}
+
+#[tauri::command]
+fn open_state_directory() -> Result<(), String> {
+    let dir = app_state_dir()?;
+    launch_target(dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
 async fn get_media_session() -> Result<MediaSessionInfo, String> {
     tauri::async_runtime::spawn_blocking(fetch_media_session)
         .await
@@ -364,6 +411,37 @@ async fn toggle_system_mute() -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(toggle_master_mute)
         .await
         .map_err(|e| format!("Mute toggle error: {e}"))?
+}
+
+#[tauri::command]
+async fn toggle_bluetooth() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(toggle_bluetooth_radio)
+        .await
+        .map_err(|e| format!("Bluetooth toggle error: {e}"))?
+}
+
+#[tauri::command]
+async fn toggle_wifi() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(toggle_wifi_radio)
+        .await
+        .map_err(|e| format!("Wi-Fi toggle error: {e}"))?
+}
+
+#[tauri::command]
+async fn set_system_brightness(percent: u8) -> Result<u8, String> {
+    tauri::async_runtime::spawn_blocking(move || set_monitor_brightness(percent))
+        .await
+        .map_err(|e| format!("Brightness control error: {e}"))?
+}
+
+#[tauri::command]
+fn execute_power_action(action: String) -> Result<(), String> {
+    perform_power_action(&action)
+}
+
+#[tauri::command]
+fn trigger_cast_flyout() -> Result<(), String> {
+    send_win_cast_shortcut()
 }
 
 #[tauri::command]
@@ -642,11 +720,22 @@ pub fn run() {
             list_open_windows,
             focus_or_toggle_window,
             close_window_by_hwnd,
+            toggle_show_desktop,
+            list_background_processes,
+            terminate_background_process,
+            get_autostart_enabled,
+            set_autostart_enabled,
+            open_state_directory,
             get_media_session,
             media_control_action,
             get_system_status,
             set_system_volume,
             toggle_system_mute,
+            toggle_bluetooth,
+            toggle_wifi,
+            set_system_brightness,
+            execute_power_action,
+            trigger_cast_flyout,
             save_custom_wallpaper,
             load_wallpaper_data_url,
             emit_boot_complete
