@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-use crate::apps::extract_icon_data_url;
+use crate::apps::{extract_icon_data_url, friendly_app_name};
 
 #[cfg(target_os = "windows")]
 use crate::apps::hicon_to_png_data_url_no_destroy;
@@ -11,11 +11,16 @@ use crate::apps::hicon_to_png_data_url_no_destroy;
 #[cfg(target_os = "windows")]
 use windows::{
     core::{BOOL, PWSTR},
-    Win32::Foundation::{HWND, LPARAM, RECT, WPARAM},
+    Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM},
     Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
+    Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    },
+    Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
     Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
-        PROCESS_QUERY_LIMITED_INFORMATION,
+        OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_FORMAT,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
     },
     Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClassLongPtrW, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
@@ -38,10 +43,28 @@ pub struct OpenWindowInfo {
     pub is_foreground: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundProcessInfo {
+    pub pid: u32,
+    pub name: String,
+    pub process_name: String,
+    pub exe_path: String,
+    pub memory_mb: u32,
+    pub icon_data_url: Option<String>,
+    pub hwnd: Option<isize>,
+    pub window_title: Option<String>,
+}
+
 static WINDOW_ICON_CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+static SHOW_DESKTOP_RESTORE: OnceLock<Mutex<Vec<isize>>> = OnceLock::new();
 
 fn win_icon_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
     WINDOW_ICON_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn show_desktop_store() -> &'static Mutex<Vec<isize>> {
+    SHOW_DESKTOP_RESTORE.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 #[cfg(target_os = "windows")]
@@ -89,7 +112,7 @@ fn read_hwnd_exe(hwnd: HWND) -> (u32, String, String) {
             &mut size,
         )
         .is_ok();
-        let _ = windows::Win32::Foundation::CloseHandle(proc_handle);
+        let _ = CloseHandle(proc_handle);
 
         if !ok || size == 0 {
             return (pid, String::new(), String::new());
@@ -287,7 +310,6 @@ pub fn enumerate_open_windows() -> Vec<OpenWindowInfo> {
             })
             .collect();
 
-        // Keep stable ordering by HWND so dock icons remain anchored in place
         items.sort_by_key(|item| item.hwnd);
         items
     }
@@ -296,6 +318,238 @@ pub fn enumerate_open_windows() -> Vec<OpenWindowInfo> {
     {
         Vec::new()
     }
+}
+
+/// Minimizes all visible OS windows to show the MilkyShell desktop, or restores
+/// the previously minimized batch if clicked again. Never minimizes MilkyShell itself.
+pub fn toggle_show_desktop_windows() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let open = enumerate_open_windows();
+        let active: Vec<isize> = open
+            .iter()
+            .filter(|w| !w.is_minimized)
+            .map(|w| w.hwnd)
+            .collect();
+
+        if !active.is_empty() {
+            for raw in &active {
+                unsafe {
+                    let hwnd = HWND(*raw as *mut _);
+                    let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                }
+            }
+            if let Ok(mut guard) = show_desktop_store().lock() {
+                *guard = active;
+            }
+            return true;
+        }
+
+        if let Ok(mut guard) = show_desktop_store().lock() {
+            for raw in guard.drain(..) {
+                unsafe {
+                    let hwnd = HWND(raw as *mut _);
+                    if IsWindow(Some(hwnd)).as_bool() {
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// Lists user-facing background apps and active tray/desktop processes
+/// (filtering out OS kernel plumbing) for the bottom-dock `^` overflow popover.
+pub fn enumerate_background_processes() -> Vec<BackgroundProcessInfo> {
+    #[cfg(target_os = "windows")]
+    {
+        let open_windows = enumerate_open_windows();
+        let mut window_by_exe: HashMap<String, (isize, String)> = HashMap::new();
+        for w in &open_windows {
+            if !w.exe_path.is_empty() {
+                window_by_exe
+                    .entry(w.exe_path.to_lowercase())
+                    .or_insert((w.hwnd, w.title.clone()));
+            }
+        }
+
+        let own_pid = std::process::id();
+        let ignored_procs: HashSet<&str> = [
+            "system",
+            "registry",
+            "smss.exe",
+            "csrss.exe",
+            "wininit.exe",
+            "services.exe",
+            "lsass.exe",
+            "svchost.exe",
+            "fontdrvhost.exe",
+            "dwm.exe",
+            "conhost.exe",
+            "audiodg.exe",
+            "wmiprvse.exe",
+            "sihost.exe",
+            "ctfmon.exe",
+            "dllhost.exe",
+            "runtimebroker.exe",
+            "taskhostw.exe",
+            "searchindexer.exe",
+            "searchhost.exe",
+            "startmenuexperiencehost.exe",
+            "shellexperiencehost.exe",
+            "textinputhost.exe",
+            "applicationframehost.exe",
+            "msedgewebview2.exe",
+            "spoolsv.exe",
+            "dashost.exe",
+            "memory compression",
+        ]
+        .into_iter()
+        .collect();
+
+        let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+            return Vec::new();
+        };
+
+        let mut by_exe: HashMap<String, BackgroundProcessInfo> = HashMap::new();
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+
+        unsafe {
+            if Process32FirstW(snap, &mut entry).is_ok() {
+                loop {
+                    let pid = entry.th32ProcessID;
+                    if pid > 4 && pid != own_pid {
+                        let nul_pos = entry
+                            .szExeFile
+                            .iter()
+                            .position(|&c| c == 0)
+                            .unwrap_or(entry.szExeFile.len());
+                        let proc_name = String::from_utf16_lossy(&entry.szExeFile[..nul_pos]);
+                        let proc_lower = proc_name.to_lowercase();
+
+                        if !ignored_procs.contains(proc_lower.as_str()) {
+                            if let Ok(proc_h) = OpenProcess(
+                                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
+                                false,
+                                pid,
+                            ) {
+                                let mut path_buf = vec![0u16; 1024];
+                                let mut size = path_buf.len() as u32;
+                                let exe_path = if QueryFullProcessImageNameW(
+                                    proc_h,
+                                    PROCESS_NAME_FORMAT(0),
+                                    PWSTR(path_buf.as_mut_ptr()),
+                                    &mut size,
+                                )
+                                .is_ok()
+                                    && size > 0
+                                {
+                                    String::from_utf16_lossy(&path_buf[..size as usize])
+                                } else {
+                                    String::new()
+                                };
+
+                                let mut mem = PROCESS_MEMORY_COUNTERS {
+                                    cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                                    ..Default::default()
+                                };
+                                let mem_mb = if GetProcessMemoryInfo(
+                                    proc_h,
+                                    &mut mem,
+                                    std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                                )
+                                .is_ok()
+                                {
+                                    (mem.WorkingSetSize / (1024 * 1024)) as u32
+                                } else {
+                                    0
+                                };
+                                let _ = CloseHandle(proc_h);
+
+                                if !exe_path.is_empty() {
+                                    let exe_lower = exe_path.to_lowercase();
+                                    let is_user_space = !exe_lower.contains("\\windows\\system32\\")
+                                        && !exe_lower.contains("\\windows\\syswow64\\")
+                                        || matches!(
+                                            proc_lower.as_str(),
+                                            "securityhealthsystray.exe"
+                                                | "taskmgr.exe"
+                                                | "explorer.exe"
+                                                | "notepad.exe"
+                                        );
+
+                                    if is_user_space {
+                                        let stem = Path::new(&proc_name)
+                                            .file_stem()
+                                            .and_then(|s| s.to_str())
+                                            .unwrap_or(&proc_name);
+                                        let win_match = window_by_exe.get(&exe_lower).cloned();
+                                        let entry_ref = by_exe.entry(exe_lower).or_insert_with(|| {
+                                            BackgroundProcessInfo {
+                                                pid,
+                                                name: friendly_app_name(stem),
+                                                process_name: proc_name.clone(),
+                                                exe_path: exe_path.clone(),
+                                                memory_mb: 0,
+                                                icon_data_url: extract_icon_data_url(&exe_path),
+                                                hwnd: win_match.as_ref().map(|m| m.0),
+                                                window_title: win_match.map(|m| m.1),
+                                            }
+                                        });
+                                        entry_ref.memory_mb = entry_ref.memory_mb.saturating_add(mem_mb);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if Process32NextW(snap, &mut entry).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = CloseHandle(snap);
+        }
+
+        let mut list: Vec<BackgroundProcessInfo> = by_exe.into_values().collect();
+        list.sort_by(|a, b| {
+            b.hwnd
+                .is_none()
+                .cmp(&a.hwnd.is_none())
+                .then_with(|| b.memory_mb.cmp(&a.memory_mb))
+        });
+        list.truncate(32);
+        list
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Vec::new()
+    }
+}
+
+pub fn terminate_process_pid(pid: u32) -> Result<(), String> {
+    if pid <= 4 || pid == std::process::id() {
+        return Err("Refusing to terminate protected system or self process".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, false, pid)
+            .map_err(|e| format!("Permission denied or process exited: {e}"))?;
+        let res = TerminateProcess(handle, 1);
+        let _ = CloseHandle(handle);
+        res.map_err(|e| format!("Failed ending task: {e}"))?;
+    }
+    Ok(())
 }
 
 pub fn focus_or_toggle_hwnd(hwnd_raw: isize) -> Result<(), String> {

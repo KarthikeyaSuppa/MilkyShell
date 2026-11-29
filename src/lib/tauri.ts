@@ -1,10 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
+  BackgroundProcessInfo,
   InstalledAppInfo,
   MediaSessionInfo,
   OpenWindowInfo,
   OverlayRect,
   PickedAppInfo,
+  PowerAction,
   ShellState,
   SystemStatusInfo,
 } from "../types/shell";
@@ -334,11 +336,19 @@ export async function getSystemStatus(): Promise<SystemStatusInfo> {
     return {
       isConnected: true,
       connectionType: "wifi",
+      wifiSsid: "MilkyWiFi-5G",
+      wifiEnabled: true,
+      bluetoothSupported: true,
+      bluetoothEnabled: false,
+      energySaverActive: false,
+      brightnessSupported: true,
+      brightnessPercent: 85,
       hasBattery: true,
-      batteryPercent: 88,
-      isCharging: false,
+      batteryPercent: 80,
+      isCharging: true,
       volumePercent: 65,
       isMuted: false,
+      username: "User",
     };
   }
   return await invoke<SystemStatusInfo>("get_system_status");
@@ -352,4 +362,74 @@ export async function setSystemVolume(percent: number): Promise<number> {
 export async function toggleSystemMute(): Promise<boolean> {
   if (!isTauriRuntime()) return false;
   return await invoke<boolean>("toggle_system_mute");
+}
+
+export async function toggleBluetooth(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return await invoke<boolean>("toggle_bluetooth");
+}
+
+export async function toggleWifi(): Promise<boolean> {
+  if (!isTauriRuntime()) return true;
+  return await invoke<boolean>("toggle_wifi");
+}
+
+export async function setSystemBrightness(percent: number): Promise<number> {
+  if (!isTauriRuntime()) return percent;
+  return await invoke<number>("set_system_brightness", { percent });
+}
+
+export async function executePowerAction(action: PowerAction): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("execute_power_action", { action });
+}
+
+export async function triggerCastFlyout(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("trigger_cast_flyout");
+}
+
+export async function toggleShowDesktop(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return await invoke<boolean>("toggle_show_desktop");
+}
+
+export async function listBackgroundProcesses(): Promise<
+  BackgroundProcessInfo[]
+> {
+  if (!isTauriRuntime()) {
+    return [
+      {
+        pid: 4120,
+        name: "Task Manager",
+        processName: "Taskmgr.exe",
+        exePath: "C:\\Windows\\System32\\Taskmgr.exe",
+        memoryMb: 84,
+        iconDataUrl: null,
+        hwnd: null,
+        windowTitle: null,
+      },
+    ];
+  }
+  return await invoke<BackgroundProcessInfo[]>("list_background_processes");
+}
+
+export async function terminateBackgroundProcess(pid: number): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("terminate_background_process", { pid });
+}
+
+export async function getAutostartEnabled(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return await invoke<boolean>("get_autostart_enabled");
+}
+
+export async function setAutostartEnabled(enabled: boolean): Promise<boolean> {
+  if (!isTauriRuntime()) return enabled;
+  return await invoke<boolean>("set_autostart_enabled", { enabled });
+}
+
+export async function openStateDirectory(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("open_state_directory");
 }
