@@ -6,6 +6,7 @@ import {
   BatteryCharging,
   Cable,
   ChevronUp,
+  Columns2,
   Disc3,
   ExternalLink,
   Eye,
@@ -29,6 +30,7 @@ import {
   closeWindowByHwnd,
   DEFAULT_SHELL_STATE,
   focusOrToggleWindow,
+  focusWindowStrict,
   getMediaSession,
   getSystemStatus,
   isBootComplete,
@@ -40,6 +42,7 @@ import {
   saveShellState,
   setOverlayClickthrough,
   setOverlayInteractiveRects,
+  tileOpenWindows,
   toggleShowDesktop,
 } from "../lib/tauri";
 import {
@@ -49,12 +52,14 @@ import {
   OverlayRect,
   ShellState,
   SystemStatusInfo,
+  TileLayout,
   TransparencyWidgetId,
 } from "../types/shell";
 import { AppGlyph } from "./AppGlyph";
 import { BackgroundAppsPopover } from "./BackgroundAppsPopover";
 import { QuickSettingsPopover } from "./QuickSettingsPopover";
 import { StartMenuPopover } from "./StartMenuPopover";
+import { WindowSwitcherOverlay } from "./WindowSwitcherOverlay";
 
 const SPRING_SPEC = { type: "spring" as const, stiffness: 380, damping: 28 };
 
@@ -90,8 +95,16 @@ export function ShellOverlay() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [trayOpen, setTrayOpen] = useState(false);
   const [bgTrayOpen, setBgTrayOpen] = useState(false);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [switcherWindows, setSwitcherWindows] = useState<OpenWindowInfo[]>([]);
+  const [switcherIdx, setSwitcherIdx] = useState(0);
   const [desktopShown, setDesktopShown] = useState(false);
   const [contextMenu, setContextMenu] = useState<DockContextState | null>(null);
+
+  const switcherOpenRef = useRef(false);
+  const switcherWindowsRef = useRef<OpenWindowInfo[]>([]);
+  const switcherIdxRef = useRef(0);
+  const openWindowsRef = useRef<OpenWindowInfo[]>([]);
 
   // Live Increment 4 + Windows Tracking State
   const [openWindows, setOpenWindows] = useState<OpenWindowInfo[]>([]);
@@ -129,6 +142,7 @@ export function ShellOverlay() {
   const popupRef = useRef<HTMLDivElement | null>(null);
   const trayRef = useRef<HTMLDivElement | null>(null);
   const bgTrayRef = useRef<HTMLDivElement | null>(null);
+  const switcherRef = useRef<HTMLDivElement | null>(null);
   const ctxRef = useRef<HTMLDivElement | null>(null);
 
   const syncInteractiveRects = useCallback(() => {
@@ -142,6 +156,7 @@ export function ShellOverlay() {
       popupRef.current,
       trayRef.current,
       bgTrayRef.current,
+      switcherRef.current,
       ctxRef.current,
     ]) {
       if (!el) continue;
@@ -159,6 +174,68 @@ export function ShellOverlay() {
   }, [bootComplete]);
 
   useEffect(() => {
+    switcherOpenRef.current = switcherOpen;
+  }, [switcherOpen]);
+
+  useEffect(() => {
+    switcherWindowsRef.current = switcherWindows;
+  }, [switcherWindows]);
+
+  useEffect(() => {
+    switcherIdxRef.current = switcherIdx;
+  }, [switcherIdx]);
+
+  useEffect(() => {
+    openWindowsRef.current = openWindows;
+  }, [openWindows]);
+
+  const sortWindowsFgFirst = useCallback((wins: OpenWindowInfo[]) => {
+    const copy = [...wins];
+    copy.sort((a, b) => Number(b.isForeground) - Number(a.isForeground));
+    return copy;
+  }, []);
+
+  const openSwitcherSnapshot = useCallback(
+    async (stepDelta: number | null) => {
+      let currentList = switcherWindowsRef.current;
+      if (!switcherOpenRef.current || currentList.length === 0) {
+        let fresh = openWindowsRef.current;
+        try {
+          const live = await listOpenWindows();
+          if (live.length > 0) fresh = live;
+        } catch {
+          // Use latest cached list
+        }
+        currentList = sortWindowsFgFirst(fresh);
+        switcherWindowsRef.current = currentList;
+        setSwitcherWindows(currentList);
+        const startIdx =
+          currentList.length > 1 && stepDelta !== null
+            ? ((stepDelta % currentList.length) + currentList.length) %
+              currentList.length
+            : 0;
+        switcherIdxRef.current = startIdx;
+        setSwitcherIdx(startIdx);
+      } else if (stepDelta !== null && currentList.length > 0) {
+        const nextIdx =
+          (((switcherIdxRef.current + stepDelta) % currentList.length) +
+            currentList.length) %
+          currentList.length;
+        switcherIdxRef.current = nextIdx;
+        setSwitcherIdx(nextIdx);
+      }
+
+      setDrawerOpen(false);
+      setTrayOpen(false);
+      setBgTrayOpen(false);
+      setContextMenu(null);
+      switcherOpenRef.current = true;
+      setSwitcherOpen(true);
+    },
+    [sortWindowsFgFirst]
+  );
+
+  useEffect(() => {
     void setOverlayClickthrough(true);
     void loadShellState()
       .then((loaded) => setShellState(loaded))
@@ -168,6 +245,10 @@ export function ShellOverlay() {
     let unlistenState: (() => void) | undefined;
     let unlistenDockOpacity: (() => void) | undefined;
     let unlistenSelectedWidget: (() => void) | undefined;
+    let unlistenAltStep: (() => void) | undefined;
+    let unlistenAltCommit: (() => void) | undefined;
+    let unlistenAltCancel: (() => void) | undefined;
+    let unlistenToggleSwitcher: (() => void) | undefined;
 
     if ("__TAURI_INTERNALS__" in window) {
       void isBootComplete().then((done) => {
@@ -201,6 +282,39 @@ export function ShellOverlay() {
       ).then((fn) => {
         unlistenSelectedWidget = fn;
       });
+      void listen<number>("milkyshell:alt-tab-step", (event) => {
+        const delta = typeof event.payload === "number" ? event.payload : 1;
+        void openSwitcherSnapshot(delta);
+      }).then((fn) => {
+        unlistenAltStep = fn;
+      });
+      void listen("milkyshell:alt-tab-commit", () => {
+        const list = switcherWindowsRef.current;
+        const target = list[switcherIdxRef.current];
+        switcherOpenRef.current = false;
+        setSwitcherOpen(false);
+        if (target) {
+          void focusWindowStrict(target.hwnd);
+        }
+      }).then((fn) => {
+        unlistenAltCommit = fn;
+      });
+      void listen("milkyshell:alt-tab-cancel", () => {
+        switcherOpenRef.current = false;
+        setSwitcherOpen(false);
+      }).then((fn) => {
+        unlistenAltCancel = fn;
+      });
+      void listen("milkyshell:toggle-switcher", () => {
+        if (switcherOpenRef.current) {
+          switcherOpenRef.current = false;
+          setSwitcherOpen(false);
+        } else {
+          void openSwitcherSnapshot(null);
+        }
+      }).then((fn) => {
+        unlistenToggleSwitcher = fn;
+      });
     } else {
       setBootComplete(true);
     }
@@ -210,8 +324,12 @@ export function ShellOverlay() {
       unlistenState?.();
       unlistenDockOpacity?.();
       unlistenSelectedWidget?.();
+      unlistenAltStep?.();
+      unlistenAltCommit?.();
+      unlistenAltCancel?.();
+      unlistenToggleSwitcher?.();
     };
-  }, []);
+  }, [openSwitcherSnapshot]);
 
   // Poll live running Windows, GSMTC Media, and System Tray status once booted
   useEffect(() => {
@@ -268,6 +386,7 @@ export function ShellOverlay() {
       popupRef.current,
       trayRef.current,
       bgTrayRef.current,
+      switcherRef.current,
       ctxRef.current,
     ]) {
       if (el) observer.observe(el);
@@ -287,6 +406,7 @@ export function ShellOverlay() {
     drawerOpen,
     trayOpen,
     bgTrayOpen,
+    switcherOpen,
     contextMenu,
     shellState.pinnedApps.length,
     openWindows.length,
@@ -529,6 +649,34 @@ export function ShellOverlay() {
           )}
         </AnimatePresence>
 
+        {/* Smart Alt+Tab Glossy Window Switcher & Auto-Tiler */}
+        <AnimatePresence>
+          {bootComplete && switcherOpen && (
+            <WindowSwitcherOverlay
+              panelRef={switcherRef}
+              windows={switcherWindows}
+              selectedIndex={switcherIdx}
+              onSelectIndex={(idx) => {
+                switcherIdxRef.current = idx;
+                setSwitcherIdx(idx);
+              }}
+              onFocusWindow={(hwnd) => {
+                switcherOpenRef.current = false;
+                setSwitcherOpen(false);
+                void focusWindowStrict(hwnd);
+              }}
+              onTileLayout={async (layout: TileLayout) =>
+                await tileOpenWindows(layout)
+              }
+              onClose={() => {
+                switcherOpenRef.current = false;
+                setSwitcherOpen(false);
+              }}
+              onLayoutSync={syncInteractiveRects}
+            />
+          )}
+        </AnimatePresence>
+
         {/* ^ Up-Arrow Background Tasks & Tray Overflow Popover */}
         <AnimatePresence>
           {bootComplete && bgTrayOpen && (
@@ -608,6 +756,8 @@ export function ShellOverlay() {
               setContextMenu(null);
               setTrayOpen(false);
               setBgTrayOpen(false);
+              switcherOpenRef.current = false;
+              setSwitcherOpen(false);
               setDrawerOpen((v) => !v);
             }}
             title="Start Menu (Apps, Settings & Power)"
@@ -630,6 +780,41 @@ export function ShellOverlay() {
             }}
           >
             <LayoutGrid size={17} />
+          </motion.button>
+
+          {/* Glossy Window Switcher & Auto-Tile Trigger */}
+          <motion.button
+            whileHover={{ scale: 1.08 }}
+            whileTap={{ scale: 0.94 }}
+            transition={SPRING_SPEC}
+            onClick={() => {
+              if (switcherOpen) {
+                switcherOpenRef.current = false;
+                setSwitcherOpen(false);
+              } else {
+                void openSwitcherSnapshot(null);
+              }
+            }}
+            title="Window Switcher & Auto-Tile (Alt+Tab / Alt+`)"
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: 999,
+              border: switcherOpen
+                ? "1px solid rgba(96, 205, 255, 0.72)"
+                : "1px solid rgba(255,255,255,0.2)",
+              background: switcherOpen
+                ? "rgba(76, 194, 255, 0.28)"
+                : "rgba(255,255,255,0.1)",
+              color: "#ffffff",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              cursor: "pointer",
+              flexShrink: 0,
+            }}
+          >
+            <Columns2 size={16} />
           </motion.button>
 
           <div style={dividerStyle} />
@@ -836,6 +1021,8 @@ export function ShellOverlay() {
               setContextMenu(null);
               setDrawerOpen(false);
               setTrayOpen(false);
+              switcherOpenRef.current = false;
+              setSwitcherOpen(false);
               setBgTrayOpen((v) => !v);
             }}
             title="Show Background Apps & Tasks"
@@ -871,6 +1058,8 @@ export function ShellOverlay() {
               setContextMenu(null);
               setDrawerOpen(false);
               setBgTrayOpen(false);
+              switcherOpenRef.current = false;
+              setSwitcherOpen(false);
               setTrayOpen((v) => !v);
             }}
             title="Quick Settings (Wi-Fi, Bluetooth, Brightness, Volume, Power)"

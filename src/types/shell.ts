@@ -138,6 +138,8 @@ export interface BackgroundProcessInfo {
 
 export type PowerAction = "lock" | "sleep" | "hibernate" | "signout" | "restart" | "shutdown";
 
+export type TileLayout = "side-by-side" | "grid" | "focus-split" | "cascade";
+
 export interface ShellState {
   wallpaperMode: "preset" | "custom";
   wallpaperPreset: string;
