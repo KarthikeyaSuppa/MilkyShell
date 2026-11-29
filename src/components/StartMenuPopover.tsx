@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { RefObject, useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
@@ -13,24 +13,19 @@ import {
   FolderOpen,
   FolderSearch,
   Image,
-  Lock,
-  LogOut,
   MonitorCog,
-  Moon,
   Palette,
   Pin,
   Power,
   RotateCcw,
   Search,
   Settings,
-  ShieldAlert,
   Terminal,
   User,
   Wifi,
   X,
 } from "lucide-react";
 import {
-  executePowerAction,
   extractExeIcon,
   getAutostartEnabled,
   launchTarget,
@@ -40,10 +35,12 @@ import {
   restoreNativeTaskbar,
   setAutostartEnabled,
 } from "../lib/tauri";
-import { DockAppItem, InstalledAppInfo, PowerAction } from "../types/shell";
+import { DockAppItem, InstalledAppInfo } from "../types/shell";
 import { AppGlyph } from "./AppGlyph";
+import { PowerMenuList } from "./PowerMenuList";
 
 interface StartMenuPopoverProps {
+  panelRef?: RefObject<HTMLDivElement | null>;
   pinnedApps: DockAppItem[];
   username: string;
   onClose: () => void;
@@ -77,27 +74,8 @@ const WINDOWS_SETTINGS_LINKS = [
   { label: "Account", target: "ms-settings:yourinfo", icon: <User size={14} /> },
 ];
 
-const POWER_ACTIONS: {
-  action: PowerAction;
-  label: string;
-  icon: React.ReactNode;
-  needsConfirm?: boolean;
-  danger?: boolean;
-}[] = [
-  { action: "lock", label: "Lock", icon: <Lock size={13} /> },
-  { action: "sleep", label: "Sleep", icon: <Moon size={13} /> },
-  { action: "signout", label: "Sign out", icon: <LogOut size={13} />, needsConfirm: true },
-  { action: "restart", label: "Restart", icon: <RotateCcw size={13} />, needsConfirm: true },
-  {
-    action: "shutdown",
-    label: "Shut down",
-    icon: <Power size={13} />,
-    needsConfirm: true,
-    danger: true,
-  },
-];
-
 export function StartMenuPopover({
+  panelRef,
   pinnedApps,
   username,
   onClose,
@@ -112,7 +90,6 @@ export function StartMenuPopover({
 
   const [subView, setSubView] = useState<"apps" | "settings">("apps");
   const [powerOpen, setPowerOpen] = useState(false);
-  const [confirmAction, setConfirmAction] = useState<PowerAction | null>(null);
   const [autostart, setAutostart] = useState(false);
   const [autostartBusy, setAutostartBusy] = useState(false);
 
@@ -232,19 +209,9 @@ export function StartMenuPopover({
     }
   };
 
-  const handlePowerClick = (item: (typeof POWER_ACTIONS)[number]) => {
-    if (item.needsConfirm && confirmAction !== item.action) {
-      setConfirmAction(item.action);
-      return;
-    }
-    setConfirmAction(null);
-    setPowerOpen(false);
-    onClose();
-    void executePowerAction(item.action);
-  };
-
   return (
     <motion.div
+      ref={panelRef}
       initial={{ opacity: 0, y: 14, scale: 0.96 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: 12, scale: 0.96 }}
@@ -816,11 +783,8 @@ export function StartMenuPopover({
           </button>
 
           <button
-            onClick={() => {
-              setConfirmAction(null);
-              setPowerOpen((v) => !v);
-            }}
-            title="Power options (Lock, Sleep, Restart, Shut down)"
+            onClick={() => setPowerOpen((v) => !v)}
+            title="Power options (Lock, Sleep, Restart, Shut down, Quit MilkyShell)"
             style={{
               ...footerActionBtn,
               background: powerOpen
@@ -836,65 +800,17 @@ export function StartMenuPopover({
       {/* Floating Power Off Menu Popover */}
       <AnimatePresence>
         {powerOpen && (
-          <motion.div
-            initial={{ opacity: 0, y: 8, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 6, scale: 0.95 }}
-            transition={SPRING_SPEC}
+          <PowerMenuList
+            onActionDone={() => {
+              setPowerOpen(false);
+              onClose();
+            }}
             style={{
               position: "absolute",
               right: 16,
               bottom: 56,
-              width: 215,
-              borderRadius: 16,
-              padding: 7,
-              display: "flex",
-              flexDirection: "column",
-              gap: 3,
-              zIndex: 20,
-              background:
-                "linear-gradient(160deg, rgba(16, 18, 28, 0.96) 0%, rgba(11, 13, 21, 0.97) 100%)",
-              border: "1px solid rgba(255, 255, 255, 0.24)",
-              backdropFilter: "blur(28px) saturate(185%)",
-              WebkitBackdropFilter: "blur(28px) saturate(185%)",
-              boxShadow:
-                "inset 0 1px 0 rgba(255,255,255,0.3), 0 18px 36px rgba(0,0,0,0.65)",
             }}
-          >
-            {POWER_ACTIONS.map((item) => {
-              const awaitingConfirm = confirmAction === item.action;
-              return (
-                <button
-                  key={item.action}
-                  onClick={() => handlePowerClick(item)}
-                  style={{
-                    border: "none",
-                    borderRadius: 10,
-                    padding: "7px 10px",
-                    background: awaitingConfirm
-                      ? "rgba(239, 68, 68, 0.36)"
-                      : "transparent",
-                    color: item.danger ? "#fca5a5" : "#ffffff",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    fontSize: 12,
-                    fontWeight: 600,
-                    cursor: "pointer",
-                    textAlign: "left",
-                  }}
-                >
-                  <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    {awaitingConfirm ? <ShieldAlert size={13} /> : item.icon}
-                    <span>
-                      {awaitingConfirm ? `Confirm ${item.label}` : item.label}
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
-          </motion.div>
+          />
         )}
       </AnimatePresence>
     </motion.div>

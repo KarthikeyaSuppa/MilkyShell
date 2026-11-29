@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { RefObject, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
   Accessibility,
@@ -36,6 +36,7 @@ import {
 import { SystemStatusInfo } from "../types/shell";
 
 interface QuickSettingsPopoverProps {
+  panelRef?: RefObject<HTMLDivElement | null>;
   sysStatus: SystemStatusInfo;
   onPatchStatus: (patch: Partial<SystemStatusInfo>) => void;
   onClose: () => void;
@@ -45,6 +46,7 @@ interface QuickSettingsPopoverProps {
 const SPRING_SPEC = { type: "spring" as const, stiffness: 380, damping: 28 };
 
 export function QuickSettingsPopover({
+  panelRef,
   sysStatus,
   onPatchStatus,
   onClose,
@@ -52,6 +54,7 @@ export function QuickSettingsPopover({
 }: QuickSettingsPopoverProps) {
   const [page, setPage] = useState<0 | 1>(0);
   const [showA11yMenu, setShowA11yMenu] = useState(false);
+  const brightnessTimerRef = useRef<number | null>(null);
 
   const openAndClose = (target: string) => {
     void launchTarget(target);
@@ -78,6 +81,7 @@ export function QuickSettingsPopover({
 
   return (
     <motion.div
+      ref={panelRef}
       initial={{ opacity: 0, y: 12, scale: 0.96 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: 10, scale: 0.96 }}
@@ -352,7 +356,12 @@ export function QuickSettingsPopover({
             onChange={(e) => {
               const next = Number(e.target.value);
               onPatchStatus({ brightnessPercent: next });
-              void setSystemBrightness(next);
+              if (brightnessTimerRef.current) {
+                window.clearTimeout(brightnessTimerRef.current);
+              }
+              brightnessTimerRef.current = window.setTimeout(() => {
+                void setSystemBrightness(next);
+              }, 55);
             }}
             className="milk-slider"
             style={{ flex: 1 }}

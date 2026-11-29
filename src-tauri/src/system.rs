@@ -1,11 +1,19 @@
 use serde::{Deserialize, Serialize};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[cfg(target_os = "windows")]
 use windows::{
     core::GUID,
-    Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState},
+    Devices::Radios::{Radio, RadioKind, RadioState},
     Networking::Connectivity::{NetworkConnectivityLevel, NetworkInformation},
     System::Power::{EnergySaverStatus, PowerManager},
     Win32::Devices::Display::{
@@ -75,16 +83,31 @@ impl Default for SystemStatusInfo {
     }
 }
 
-static WMI_BRIGHTNESS_CACHE: OnceLock<Mutex<Option<(bool, u8)>>> = OnceLock::new();
+static WMI_BRIGHTNESS_CACHE: OnceLock<Mutex<(Option<(bool, u8)>, Instant)>> = OnceLock::new();
 
-fn wmi_brightness_cache() -> &'static Mutex<Option<(bool, u8)>> {
-    WMI_BRIGHTNESS_CACHE.get_or_init(|| Mutex::new(None))
+fn wmi_brightness_cache() -> &'static Mutex<(Option<(bool, u8)>, Instant)> {
+    WMI_BRIGHTNESS_CACHE.get_or_init(|| Mutex::new((None, Instant::now() - Duration::from_secs(60))))
 }
 
 #[cfg(target_os = "windows")]
-fn read_connectivity() -> (bool, String) {
+fn with_com_mta<T, F>(op: F) -> T
+where
+    F: FnOnce() -> T,
+{
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let res = op();
+        if init.is_ok() {
+            CoUninitialize();
+        }
+        res
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_connectivity() -> (bool, String, String) {
     let Ok(profile) = NetworkInformation::GetInternetConnectionProfile() else {
-        return (false, "offline".to_string());
+        return (false, "offline".to_string(), String::new());
     };
     let level = profile
         .GetNetworkConnectivityLevel()
@@ -94,9 +117,15 @@ fn read_connectivity() -> (bool, String) {
         NetworkConnectivityLevel::InternetAccess | NetworkConnectivityLevel::ConstrainedInternetAccess
     );
     if !is_connected {
-        return (false, "offline".to_string());
+        return (false, "offline".to_string(), String::new());
     }
     let is_wlan = profile.IsWlanConnectionProfile().unwrap_or(false);
+    let profile_name = profile
+        .ProfileName()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     (
         true,
         if is_wlan {
@@ -104,60 +133,67 @@ fn read_connectivity() -> (bool, String) {
         } else {
             "ethernet".to_string()
         },
+        profile_name,
     )
 }
 
 #[cfg(target_os = "windows")]
-fn read_wifi_ssid() -> String {
-    unsafe {
+fn read_wifi_ssid(fallback_profile_name: &str) -> String {
+    let queried = unsafe {
         let mut neg_version = 0u32;
         let mut handle = HANDLE::default();
         if WlanOpenHandle(2, None, &mut neg_version, &mut handle) != 0 {
-            return String::new();
-        }
+            String::new()
+        } else {
+            let mut list_ptr: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
+            let mut ssid_out = String::new();
 
-        let mut list_ptr: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
-        let mut ssid_out = String::new();
-
-        if WlanEnumInterfaces(handle, None, &mut list_ptr) == 0 && !list_ptr.is_null() {
-            let list = &*list_ptr;
-            let count = list.dwNumberOfItems as usize;
-            let base = list.InterfaceInfo.as_ptr();
-            for idx in 0..count {
-                let info = &*base.add(idx);
-                if info.isState == wlan_interface_state_connected {
-                    let mut data_size = 0u32;
-                    let mut conn_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
-                    let guid: GUID = info.InterfaceGuid;
-                    if WlanQueryInterface(
-                        handle,
-                        &guid,
-                        wlan_intf_opcode_current_connection,
-                        None,
-                        &mut data_size,
-                        &mut conn_ptr,
-                        None,
-                    ) == 0
-                        && !conn_ptr.is_null()
-                    {
-                        let attrs = &*(conn_ptr as *const WLAN_CONNECTION_ATTRIBUTES);
-                        let raw_ssid = &attrs.wlanAssociationAttributes.dot11Ssid;
-                        let len = (raw_ssid.uSSIDLength as usize).min(raw_ssid.ucSSID.len());
-                        ssid_out = String::from_utf8_lossy(&raw_ssid.ucSSID[..len])
-                            .trim()
-                            .to_string();
-                        WlanFreeMemory(conn_ptr);
-                        if !ssid_out.is_empty() {
-                            break;
+            if WlanEnumInterfaces(handle, None, &mut list_ptr) == 0 && !list_ptr.is_null() {
+                let list = &*list_ptr;
+                let count = list.dwNumberOfItems as usize;
+                let base = list.InterfaceInfo.as_ptr();
+                for idx in 0..count {
+                    let info = &*base.add(idx);
+                    if info.isState == wlan_interface_state_connected {
+                        let mut data_size = 0u32;
+                        let mut conn_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
+                        let guid: GUID = info.InterfaceGuid;
+                        if WlanQueryInterface(
+                            handle,
+                            &guid,
+                            wlan_intf_opcode_current_connection,
+                            None,
+                            &mut data_size,
+                            &mut conn_ptr,
+                            None,
+                        ) == 0
+                            && !conn_ptr.is_null()
+                        {
+                            let attrs = &*(conn_ptr as *const WLAN_CONNECTION_ATTRIBUTES);
+                            let raw_ssid = &attrs.wlanAssociationAttributes.dot11Ssid;
+                            let len = (raw_ssid.uSSIDLength as usize).min(raw_ssid.ucSSID.len());
+                            ssid_out = String::from_utf8_lossy(&raw_ssid.ucSSID[..len])
+                                .trim()
+                                .to_string();
+                            WlanFreeMemory(conn_ptr);
+                            if !ssid_out.is_empty() {
+                                break;
+                            }
                         }
                     }
                 }
+                WlanFreeMemory(list_ptr as *const _);
             }
-            WlanFreeMemory(list_ptr as *const _);
-        }
 
-        let _ = WlanCloseHandle(handle, None);
-        ssid_out
+            let _ = WlanCloseHandle(handle, None);
+            ssid_out
+        }
+    };
+
+    if !queried.is_empty() {
+        queried
+    } else {
+        fallback_profile_name.to_string()
     }
 }
 
@@ -187,36 +223,36 @@ fn read_radios_state() -> (bool, bool, bool) {
 
 #[cfg(target_os = "windows")]
 fn toggle_radio_kind(target_kind: RadioKind) -> Result<bool, String> {
-    if let Ok(access_op) = Radio::RequestAccessAsync() {
-        let access = access_op.get().map_err(|e| e.to_string())?;
-        if access != RadioAccessStatus::Allowed {
-            return Err("Radio access denied by Windows privacy settings".to_string());
+    with_com_mta(|| {
+        let _ = Radio::RequestAccessAsync().and_then(|op| op.get());
+        let radios = Radio::GetRadiosAsync()
+            .map_err(|e| e.to_string())?
+            .get()
+            .map_err(|e| e.to_string())?;
+
+        for radio in radios {
+            if radio.Kind().ok() == Some(target_kind) {
+                let current_on = radio.State().map(|s| s == RadioState::On).unwrap_or(false);
+                let next_state = if current_on {
+                    RadioState::Off
+                } else {
+                    RadioState::On
+                };
+                radio
+                    .SetStateAsync(next_state)
+                    .map_err(|e| e.to_string())?
+                    .get()
+                    .map_err(|e| e.to_string())?;
+                let verified = radio
+                    .State()
+                    .map(|s| s == RadioState::On)
+                    .unwrap_or(!current_on);
+                return Ok(verified);
+            }
         }
-    }
 
-    let radios = Radio::GetRadiosAsync()
-        .map_err(|e| e.to_string())?
-        .get()
-        .map_err(|e| e.to_string())?;
-
-    for radio in radios {
-        if radio.Kind().ok() == Some(target_kind) {
-            let current_on = radio.State().map(|s| s == RadioState::On).unwrap_or(false);
-            let next_state = if current_on {
-                RadioState::Off
-            } else {
-                RadioState::On
-            };
-            radio
-                .SetStateAsync(next_state)
-                .map_err(|e| e.to_string())?
-                .get()
-                .map_err(|e| e.to_string())?;
-            return Ok(!current_on);
-        }
-    }
-
-    Err("No matching hardware radio adapter found".to_string())
+        Err("No matching hardware radio adapter found".to_string())
+    })
 }
 
 pub fn toggle_bluetooth_radio() -> Result<bool, String> {
@@ -282,20 +318,20 @@ fn read_brightness_cached() -> (bool, u8) {
     }
 
     if let Ok(guard) = wmi_brightness_cache().lock() {
-        if let Some(cached) = *guard {
-            return cached;
+        if let (Some(cached), when) = *guard {
+            if when.elapsed() < Duration::from_secs(12) {
+                return cached;
+            }
         }
     }
 
-    // One-time WMI check for built-in laptop panels so we don't spawn PowerShell in polling loops
     let output = Command::new("powershell")
         .args([
             "-NoProfile",
-            "-WindowStyle",
-            "Hidden",
             "-Command",
             "(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty CurrentBrightness)",
         ])
+        .creation_flags(CREATE_NO_WINDOW)
         .output();
 
     let resolved = match output {
@@ -311,7 +347,7 @@ fn read_brightness_cached() -> (bool, u8) {
     };
 
     if let Ok(mut guard) = wmi_brightness_cache().lock() {
-        *guard = Some(resolved);
+        *guard = (Some(resolved), Instant::now());
     }
     resolved
 }
@@ -338,7 +374,8 @@ pub fn set_monitor_brightness(percent: u8) -> Result<u8, String> {
                     ) != 0
                         && max_b > min_b
                     {
-                        let target = min_b + (((max_b - min_b) as f32) * (clamped as f32 / 100.0)).round() as u32;
+                        let target = min_b
+                            + (((max_b - min_b) as f32) * (clamped as f32 / 100.0)).round() as u32;
                         if SetMonitorBrightness(monitors[0].hPhysicalMonitor, target) != 0 {
                             applied_dxva = true;
                         }
@@ -353,14 +390,15 @@ pub fn set_monitor_brightness(percent: u8) -> Result<u8, String> {
                 "$m = Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue; if ($m) {{ $m.WmiSetBrightness(1, {clamped}) | Out-Null }}"
             );
             let status = Command::new("powershell")
-                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+                .args(["-NoProfile", "-Command", &script])
+                .creation_flags(CREATE_NO_WINDOW)
                 .status()
                 .map_err(|e| format!("Failed updating WMI brightness: {e}"))?;
             if !status.success() {
                 return Err("Brightness adjustment is not supported on this display".to_string());
             }
             if let Ok(mut guard) = wmi_brightness_cache().lock() {
-                *guard = Some((true, clamped));
+                *guard = (Some((true, clamped)), Instant::now());
             }
         }
     }
@@ -388,28 +426,18 @@ fn with_audio_endpoint<T, F>(op: F) -> Result<T, String>
 where
     F: FnOnce(&IAudioEndpointVolume) -> Result<T, String>,
 {
-    unsafe {
-        let init = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let needs_uninit = init.is_ok();
-
-        let result = (|| -> Result<T, String> {
-            let enumerator: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-                    .map_err(|e| format!("Audio enumerator error: {e}"))?;
-            let device = enumerator
-                .GetDefaultAudioEndpoint(eRender, eConsole)
-                .map_err(|e| format!("Audio endpoint error: {e}"))?;
-            let volume: IAudioEndpointVolume = device
-                .Activate(CLSCTX_ALL, None)
-                .map_err(|e| format!("Audio activation error: {e}"))?;
-            op(&volume)
-        })();
-
-        if needs_uninit {
-            CoUninitialize();
-        }
-        result
-    }
+    with_com_mta(|| unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .map_err(|e| format!("Audio enumerator error: {e}"))?;
+        let device = enumerator
+            .GetDefaultAudioEndpoint(eRender, eConsole)
+            .map_err(|e| format!("Audio endpoint error: {e}"))?;
+        let volume: IAudioEndpointVolume = device
+            .Activate(CLSCTX_ALL, None)
+            .map_err(|e| format!("Audio activation error: {e}"))?;
+        op(&volume)
+    })
 }
 
 pub fn fetch_system_status() -> SystemStatusInfo {
@@ -419,42 +447,44 @@ pub fn fetch_system_status() -> SystemStatusInfo {
 
     #[cfg(target_os = "windows")]
     {
-        let (is_connected, connection_type) = read_connectivity();
-        let wifi_ssid = if connection_type == "wifi" {
-            read_wifi_ssid()
-        } else {
-            String::new()
-        };
-        let (wifi_enabled, bluetooth_supported, bluetooth_enabled) = read_radios_state();
-        let energy_saver_active = PowerManager::EnergySaverStatus()
-            .map(|st| st == EnergySaverStatus::On)
-            .unwrap_or(false);
-        let (brightness_supported, brightness_percent) = read_brightness_cached();
-        let (has_battery, battery_percent, is_charging) = read_battery();
-        let (volume_percent, is_muted) = with_audio_endpoint(|vol| unsafe {
-            let scalar = vol.GetMasterVolumeLevelScalar().unwrap_or(0.5);
-            let muted = vol.GetMute().map(|b| b.as_bool()).unwrap_or(false);
-            Ok(((scalar * 100.0).round().clamp(0.0, 100.0) as u8, muted))
-        })
-        .unwrap_or((65, false));
+        with_com_mta(|| {
+            let (is_connected, connection_type, profile_name) = read_connectivity();
+            let wifi_ssid = if connection_type == "wifi" {
+                read_wifi_ssid(&profile_name)
+            } else {
+                String::new()
+            };
+            let (wifi_enabled, bluetooth_supported, bluetooth_enabled) = read_radios_state();
+            let energy_saver_active = PowerManager::EnergySaverStatus()
+                .map(|st| st == EnergySaverStatus::On)
+                .unwrap_or(false);
+            let (brightness_supported, brightness_percent) = read_brightness_cached();
+            let (has_battery, battery_percent, is_charging) = read_battery();
+            let (volume_percent, is_muted) = with_audio_endpoint(|vol| unsafe {
+                let scalar = vol.GetMasterVolumeLevelScalar().unwrap_or(0.5);
+                let muted = vol.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+                Ok(((scalar * 100.0).round().clamp(0.0, 100.0) as u8, muted))
+            })
+            .unwrap_or((65, false));
 
-        SystemStatusInfo {
-            is_connected,
-            connection_type,
-            wifi_ssid,
-            wifi_enabled,
-            bluetooth_supported,
-            bluetooth_enabled,
-            energy_saver_active,
-            brightness_supported,
-            brightness_percent,
-            has_battery,
-            battery_percent,
-            is_charging,
-            volume_percent,
-            is_muted,
-            username,
-        }
+            SystemStatusInfo {
+                is_connected,
+                connection_type,
+                wifi_ssid,
+                wifi_enabled,
+                bluetooth_supported,
+                bluetooth_enabled,
+                energy_saver_active,
+                brightness_supported,
+                brightness_percent,
+                has_battery,
+                battery_percent,
+                is_charging,
+                volume_percent,
+                is_muted,
+                username,
+            }
+        })
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -505,12 +535,22 @@ pub fn perform_power_action(action: &str) -> Result<(), String> {
             "lock" => unsafe {
                 LockWorkStation().map_err(|e| format!("Failed locking workstation: {e}"))?;
             },
-            "sleep" => unsafe {
-                let _ = SetSuspendState(false, false, false);
-            },
-            "hibernate" => unsafe {
-                let _ = SetSuspendState(true, false, false);
-            },
+            "sleep" => {
+                thread::spawn(|| {
+                    thread::sleep(Duration::from_millis(80));
+                    unsafe {
+                        let _ = SetSuspendState(false, false, false);
+                    }
+                });
+            }
+            "hibernate" => {
+                thread::spawn(|| {
+                    thread::sleep(Duration::from_millis(80));
+                    unsafe {
+                        let _ = SetSuspendState(true, false, false);
+                    }
+                });
+            }
             "signout" => unsafe {
                 ExitWindowsEx(EWX_LOGOFF, SHUTDOWN_REASON(0))
                     .map_err(|e| format!("Failed signing out: {e}"))?;
@@ -518,15 +558,17 @@ pub fn perform_power_action(action: &str) -> Result<(), String> {
             "restart" => {
                 Command::new("shutdown")
                     .args(["/r", "/t", "0"])
+                    .creation_flags(CREATE_NO_WINDOW)
                     .spawn()
                     .map_err(|e| format!("Failed restarting PC: {e}"))?;
-            },
+            }
             "shutdown" => {
                 Command::new("shutdown")
                     .args(["/s", "/t", "0"])
+                    .creation_flags(CREATE_NO_WINDOW)
                     .spawn()
                     .map_err(|e| format!("Failed shutting down PC: {e}"))?;
-            },
+            }
             _ => return Err(format!("Unsupported power action: {action}")),
         }
     }
@@ -535,30 +577,36 @@ pub fn perform_power_action(action: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Sends Windows' native `Win + K` keystroke to open the Windows 11 Cast flyout.
+/// Sends Windows' native `Win + K` keystroke after a short yield so mouse release
+/// completes before Windows opens the Cast flyout.
 pub fn send_win_cast_shortcut() -> Result<(), String> {
     #[cfg(target_os = "windows")]
-    unsafe {
-        let vk_k = VIRTUAL_KEY(0x4B);
-        let mk_key = |vk: VIRTUAL_KEY, flags| INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: vk,
-                    wScan: 0,
-                    dwFlags: flags,
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        };
-        let inputs = [
-            mk_key(VK_LWIN, Default::default()),
-            mk_key(vk_k, Default::default()),
-            mk_key(vk_k, KEYEVENTF_KEYUP),
-            mk_key(VK_LWIN, KEYEVENTF_KEYUP),
-        ];
-        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    {
+        thread::spawn(|| {
+            thread::sleep(Duration::from_millis(90));
+            unsafe {
+                let vk_k = VIRTUAL_KEY(0x4B);
+                let mk_key = |vk: VIRTUAL_KEY, flags| INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: vk,
+                            wScan: 0,
+                            dwFlags: flags,
+                            time: 0,
+                            dwExtraInfo: 0,
+                        },
+                    },
+                };
+                let inputs = [
+                    mk_key(VK_LWIN, Default::default()),
+                    mk_key(vk_k, Default::default()),
+                    mk_key(vk_k, KEYEVENTF_KEYUP),
+                    mk_key(VK_LWIN, KEYEVENTF_KEYUP),
+                ];
+                SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+            }
+        });
     }
     Ok(())
 }

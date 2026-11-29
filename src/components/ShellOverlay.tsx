@@ -259,6 +259,8 @@ export function ShellOverlay() {
   useEffect(() => {
     syncInteractiveRects();
     const raf = requestAnimationFrame(syncInteractiveRects);
+    const t1 = window.setTimeout(syncInteractiveRects, 80);
+    const t2 = window.setTimeout(syncInteractiveRects, 280);
 
     const observer = new ResizeObserver(() => syncInteractiveRects());
     for (const el of [
@@ -274,6 +276,8 @@ export function ShellOverlay() {
 
     return () => {
       cancelAnimationFrame(raf);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
       observer.disconnect();
       window.removeEventListener("resize", syncInteractiveRects);
     };
@@ -528,43 +532,40 @@ export function ShellOverlay() {
         {/* ^ Up-Arrow Background Tasks & Tray Overflow Popover */}
         <AnimatePresence>
           {bootComplete && bgTrayOpen && (
-            <div ref={bgTrayRef}>
-              <BackgroundAppsPopover
-                onClose={() => setBgTrayOpen(false)}
-                onLayoutSync={syncInteractiveRects}
-              />
-            </div>
+            <BackgroundAppsPopover
+              panelRef={bgTrayRef}
+              onClose={() => setBgTrayOpen(false)}
+              onLayoutSync={syncInteractiveRects}
+            />
           )}
         </AnimatePresence>
 
         {/* Full 2-Page Windows 11 Quick Settings Control Center */}
         <AnimatePresence>
           {bootComplete && trayOpen && (
-            <div ref={trayRef}>
-              <QuickSettingsPopover
-                sysStatus={sysStatus}
-                onPatchStatus={(patch) =>
-                  setSysStatus((prev) => ({ ...prev, ...patch }))
-                }
-                onClose={() => setTrayOpen(false)}
-                onLayoutSync={syncInteractiveRects}
-              />
-            </div>
+            <QuickSettingsPopover
+              panelRef={trayRef}
+              sysStatus={sysStatus}
+              onPatchStatus={(patch) =>
+                setSysStatus((prev) => ({ ...prev, ...patch }))
+              }
+              onClose={() => setTrayOpen(false)}
+              onLayoutSync={syncInteractiveRects}
+            />
           )}
         </AnimatePresence>
 
         {/* Full Start Menu Popover (Apps + Quick Places + Settings/Autostart + Power) */}
         <AnimatePresence>
           {bootComplete && drawerOpen && (
-            <div ref={popupRef}>
-              <StartMenuPopover
-                pinnedApps={shellState.pinnedApps}
-                username={sysStatus.username}
-                onClose={() => setDrawerOpen(false)}
-                onTogglePinApp={handleTogglePinApp}
-                onLayoutSync={syncInteractiveRects}
-              />
-            </div>
+            <StartMenuPopover
+              panelRef={popupRef}
+              pinnedApps={shellState.pinnedApps}
+              username={sysStatus.username}
+              onClose={() => setDrawerOpen(false)}
+              onTogglePinApp={handleTogglePinApp}
+              onLayoutSync={syncInteractiveRects}
+            />
           )}
         </AnimatePresence>
 
