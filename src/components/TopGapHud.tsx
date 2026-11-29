@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { motion } from "framer-motion";
-import { Layers, RotateCcw, SlidersHorizontal } from "lucide-react";
+import { AnimatePresence, motion } from "framer-motion";
+import { Layers, Power, RotateCcw, SlidersHorizontal } from "lucide-react";
 import { TransparencyWidgetId } from "../types/shell";
+import { PowerMenuList } from "./PowerMenuList";
 
 const SPRING_SPEC = { type: "spring" as const, stiffness: 380, damping: 28 };
 
@@ -22,8 +23,8 @@ interface TopGapHudProps {
 
 /**
  * Top-gap desktop bar rendered inside DesktopCanvas (--top-gap height).
- * Because it lives on the desktop-canvas layer rather than alwaysOnTop shell-bar,
- * open Windows application titlebars and Minimize/Maximize/Close controls stay unobstructed.
+ * Houses the background transparency slider + Power options on the left,
+ * and live day/date/time on the right, staying behind OS app windows.
  */
 export function TopGapHud({
   bootComplete,
@@ -33,6 +34,7 @@ export function TopGapHud({
   onResetOpacity,
 }: TopGapHudProps) {
   const [now, setNow] = useState(() => new Date());
+  const [powerOpen, setPowerOpen] = useState(false);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 1000);
@@ -68,116 +70,173 @@ export function TopGapHud({
         pointerEvents: "none",
       }}
     >
-      {/* Top-Left Gap Pill: Widget Background Transparency Slider */}
-      <motion.div
-        initial={{ opacity: 0, y: -8 }}
-        animate={bootComplete ? { opacity: 1, y: 0 } : { opacity: 0, y: -8 }}
-        transition={SPRING_SPEC}
-        className="glossy-panel-dark"
+      {/* Top-Left Group: Transparency Slider Pill + Power Options Button on its right */}
+      <div
         style={{
-          pointerEvents: bootComplete ? "auto" : "none",
-          height: 26,
-          borderRadius: 999,
-          padding: "0 10px 0 6px",
           display: "flex",
           alignItems: "center",
-          gap: 9,
+          gap: 8,
+          pointerEvents: "none",
         }}
       >
-        <button
-          onClick={onToggleMode}
-          title={
-            isSingleWidget
-              ? `Adjusting "${target.label}" background (click to switch to All Widgets)`
-              : target.canToggleLastWidget
-                ? "Adjusting All Widgets (click to switch back to last selected widget, or click any widget)"
-                : "Click any widget background (Calendar, Sticky Notes, Docks...) to adjust it individually"
-          }
+        <motion.div
+          initial={{ opacity: 0, y: -8 }}
+          animate={bootComplete ? { opacity: 1, y: 0 } : { opacity: 0, y: -8 }}
+          transition={SPRING_SPEC}
+          className="glossy-panel-dark"
           style={{
-            height: 20,
+            pointerEvents: bootComplete ? "auto" : "none",
+            height: 26,
             borderRadius: 999,
-            border: "1px solid rgba(255,255,255,0.22)",
-            background: isSingleWidget
-              ? "rgba(94, 124, 255, 0.44)"
-              : "rgba(255,255,255,0.14)",
-            color: "#ffffff",
-            padding: "0 9px",
-            fontSize: 10.5,
-            fontWeight: 650,
+            padding: "0 10px 0 6px",
             display: "flex",
             alignItems: "center",
-            gap: 5,
-            cursor: "pointer",
-            maxWidth: 165,
+            gap: 9,
           }}
         >
-          {isSingleWidget ? (
-            <SlidersHorizontal size={10} />
-          ) : (
-            <Layers size={10} />
-          )}
-          <span
-            style={{
-              whiteSpace: "nowrap",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-            }}
-          >
-            {target.label}
-          </span>
-        </button>
-
-        <input
-          type="range"
-          min={0}
-          max={100}
-          value={target.opacity}
-          onChange={(e) => onSliderChange(Number(e.target.value))}
-          className="milk-slider"
-          aria-label="Widget background transparency slider"
-          style={{ width: 136 }}
-        />
-
-        <span
-          style={{
-            fontFamily: "var(--font-mono)",
-            fontSize: 10.5,
-            fontWeight: 650,
-            color: "rgba(255,255,255,0.92)",
-            minWidth: 34,
-            textAlign: "right",
-            fontVariantNumeric: "tabular-nums",
-          }}
-        >
-          {target.opacity}%
-        </span>
-
-        {target.opacity < 100 && (
           <button
-            onClick={onResetOpacity}
+            onClick={onToggleMode}
             title={
               isSingleWidget
-                ? `Restore ${target.label} background to 100%`
-                : "Restore all widget backgrounds to 100%"
+                ? `Adjusting "${target.label}" background (click to switch to All Widgets)`
+                : target.canToggleLastWidget
+                  ? "Adjusting All Widgets (click to switch back to last selected widget, or click any widget)"
+                  : "Click any widget background (Calendar, Sticky Notes, Docks...) to adjust it individually"
             }
             style={{
-              width: 17,
-              height: 17,
-              borderRadius: "50%",
-              border: "none",
-              background: "rgba(255,255,255,0.16)",
+              height: 20,
+              borderRadius: 999,
+              border: "1px solid rgba(255,255,255,0.22)",
+              background: isSingleWidget
+                ? "rgba(94, 124, 255, 0.44)"
+                : "rgba(255,255,255,0.14)",
               color: "#ffffff",
+              padding: "0 9px",
+              fontSize: 10.5,
+              fontWeight: 650,
               display: "flex",
               alignItems: "center",
-              justifyContent: "center",
+              gap: 5,
               cursor: "pointer",
-              padding: 0,
+              maxWidth: 165,
             }}
           >
-            <RotateCcw size={9} />
+            {isSingleWidget ? (
+              <SlidersHorizontal size={10} />
+            ) : (
+              <Layers size={10} />
+            )}
+            <span
+              style={{
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}
+            >
+              {target.label}
+            </span>
           </button>
-        )}
-      </motion.div>
+
+          <input
+            type="range"
+            min={0}
+            max={100}
+            value={target.opacity}
+            onChange={(e) => onSliderChange(Number(e.target.value))}
+            className="milk-slider"
+            aria-label="Widget background transparency slider"
+            style={{ width: 136 }}
+          />
+
+          <span
+            style={{
+              fontFamily: "var(--font-mono)",
+              fontSize: 10.5,
+              fontWeight: 650,
+              color: "rgba(255,255,255,0.92)",
+              minWidth: 34,
+              textAlign: "right",
+              fontVariantNumeric: "tabular-nums",
+            }}
+          >
+            {target.opacity}%
+          </span>
+
+          {target.opacity < 100 && (
+            <button
+              onClick={onResetOpacity}
+              title={
+                isSingleWidget
+                  ? `Restore ${target.label} background to 100%`
+                  : "Restore all widget backgrounds to 100%"
+              }
+              style={{
+                width: 17,
+                height: 17,
+                borderRadius: "50%",
+                border: "none",
+                background: "rgba(255,255,255,0.16)",
+                color: "#ffffff",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer",
+                padding: 0,
+              }}
+            >
+              <RotateCcw size={9} />
+            </button>
+          )}
+        </motion.div>
+
+        {/* Power Options Trigger on the right side of Transparency Slider */}
+        <div
+          style={{
+            position: "relative",
+            pointerEvents: bootComplete ? "auto" : "none",
+          }}
+        >
+          <motion.button
+            initial={{ opacity: 0, y: -8 }}
+            animate={bootComplete ? { opacity: 1, y: 0 } : { opacity: 0, y: -8 }}
+            transition={SPRING_SPEC}
+            onClick={() => setPowerOpen((v) => !v)}
+            title="Power Options (Lock, Sleep, Restart, Shut down, Quit MilkyShell)"
+            className="glossy-panel-dark"
+            style={{
+              height: 26,
+              borderRadius: 999,
+              padding: "0 10px",
+              display: "flex",
+              alignItems: "center",
+              gap: 5,
+              color: powerOpen ? "#fca5a5" : "rgba(255,255,255,0.92)",
+              fontSize: 10.5,
+              fontWeight: 650,
+              cursor: "pointer",
+              borderColor: powerOpen
+                ? "rgba(248, 113, 113, 0.55)"
+                : "rgba(255, 255, 255, 0.24)",
+            }}
+          >
+            <Power size={11} />
+            <span>Power</span>
+          </motion.button>
+
+          <AnimatePresence>
+            {powerOpen && (
+              <PowerMenuList
+                onActionDone={() => setPowerOpen(false)}
+                style={{
+                  position: "absolute",
+                  top: 32,
+                  left: 0,
+                }}
+              />
+            )}
+          </AnimatePresence>
+        </div>
+      </div>
 
       {/* Top-Right Gap Pill: Day, Date & Live Time */}
       <motion.div
