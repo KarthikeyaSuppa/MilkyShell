@@ -187,8 +187,23 @@ export function AssistantExpandedModal({
           <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
             <Sparkles size={17} color="#a5b4fc" />
             <div>
-              <div style={{ fontSize: 15, fontWeight: 720 }}>
-                MilkyWatch AI Cockpit
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span style={{ fontSize: 15, fontWeight: 720 }}>
+                  MilkyWatch AI Cockpit
+                </span>
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    fontWeight: 700,
+                    fontFamily: "var(--font-mono)",
+                    padding: "2px 7px",
+                    borderRadius: 999,
+                    background: "rgba(94, 124, 255, 0.34)",
+                    border: "1px solid rgba(165, 180, 252, 0.45)",
+                  }}
+                >
+                  v2.0+v2.1
+                </span>
               </div>
               <div
                 style={{

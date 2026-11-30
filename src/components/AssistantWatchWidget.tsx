@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { motion } from "framer-motion";
 import {
   ArrowUp,
   Check,
@@ -118,10 +118,14 @@ export function AssistantWatchWidget({
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
 
   useEffect(() => {
-    if (face === "chat" && feedRef.current) {
-      feedRef.current.scrollTop = feedRef.current.scrollHeight;
-    }
-  }, [face, messages.length, streamingText, pendingConfirm]);
+    if (face !== "chat") return;
+    const raf = window.requestAnimationFrame(() => {
+      if (feedRef.current) {
+        feedRef.current.scrollTop = feedRef.current.scrollHeight;
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [face, messages, streamingText, pendingConfirm]);
 
   const hw = runtimeStatus?.hardware;
   const vramUsedGb = hw ? (hw.vramUsedMb / 1024).toFixed(1) : "0.0";
@@ -622,104 +626,101 @@ export function AssistantWatchWidget({
             )}
 
             {/* Inline Phase 4 Safety Gate Confirmation Prompt */}
-            <AnimatePresence>
-              {pendingConfirm && (
-                <motion.div
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: 4 }}
-                  transition={SPRING_SPEC}
+            {pendingConfirm && (
+              <motion.div
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={SPRING_SPEC}
+                style={{
+                  borderRadius: 14,
+                  padding: "8px 9px",
+                  background: "rgba(245, 158, 11, 0.22)",
+                  border: "1px solid rgba(251, 191, 36, 0.58)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 5,
+                }}
+              >
+                <div
                   style={{
-                    borderRadius: 14,
-                    padding: "8px 9px",
-                    background: "rgba(245, 158, 11, 0.22)",
-                    border: "1px solid rgba(251, 191, 36, 0.58)",
                     display: "flex",
-                    flexDirection: "column",
+                    alignItems: "center",
                     gap: 5,
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    color: "#fde68a",
                   }}
                 >
-                  <div
+                  <ShieldAlert size={12} />
+                  <span>Safety Gate Confirm</span>
+                </div>
+                <div
+                  style={{
+                    fontSize: 9.8,
+                    fontFamily: "var(--font-mono)",
+                    color: "#ffffff",
+                    wordBreak: "break-word",
+                  }}
+                >
+                  {pendingConfirm.toolName}(
+                  {JSON.stringify(pendingConfirm.arguments)})
+                </div>
+                <div
+                  style={{
+                    fontSize: 9.5,
+                    color: "rgba(255,255,255,0.78)",
+                  }}
+                >
+                  {pendingConfirm.reason}
+                </div>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    type="button"
+                    onClick={() => void onResolveConfirm(true)}
                     style={{
+                      flex: 1,
+                      border: "1px solid rgba(74, 222, 128, 0.55)",
+                      background: "rgba(34, 197, 94, 0.38)",
+                      color: "#ffffff",
+                      borderRadius: 999,
+                      padding: "4px 8px",
+                      fontSize: 10,
+                      fontWeight: 700,
+                      cursor: "pointer",
                       display: "flex",
                       alignItems: "center",
-                      gap: 5,
-                      fontSize: 10.5,
-                      fontWeight: 700,
-                      color: "#fde68a",
+                      justifyContent: "center",
+                      gap: 4,
                     }}
                   >
-                    <ShieldAlert size={12} />
-                    <span>Safety Gate Confirm</span>
-                  </div>
-                  <div
+                    <Check size={11} />
+                    <span>Allow</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void onResolveConfirm(false)}
                     style={{
-                      fontSize: 9.8,
-                      fontFamily: "var(--font-mono)",
+                      flex: 1,
+                      border: "1px solid rgba(248, 113, 113, 0.55)",
+                      background: "rgba(239, 68, 68, 0.34)",
                       color: "#ffffff",
-                      wordBreak: "break-word",
+                      borderRadius: 999,
+                      padding: "4px 8px",
+                      fontSize: 10,
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 4,
                     }}
                   >
-                    {pendingConfirm.toolName}(
-                    {JSON.stringify(pendingConfirm.arguments)})
-                  </div>
-                  <div
-                    style={{
-                      fontSize: 9.5,
-                      color: "rgba(255,255,255,0.78)",
-                    }}
-                  >
-                    {pendingConfirm.reason}
-                  </div>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    <button
-                      type="button"
-                      onClick={() => void onResolveConfirm(true)}
-                      style={{
-                        flex: 1,
-                        border: "1px solid rgba(74, 222, 128, 0.55)",
-                        background: "rgba(34, 197, 94, 0.38)",
-                        color: "#ffffff",
-                        borderRadius: 999,
-                        padding: "4px 8px",
-                        fontSize: 10,
-                        fontWeight: 700,
-                        cursor: "pointer",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        gap: 4,
-                      }}
-                    >
-                      <Check size={11} />
-                      <span>Allow</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void onResolveConfirm(false)}
-                      style={{
-                        flex: 1,
-                        border: "1px solid rgba(248, 113, 113, 0.55)",
-                        background: "rgba(239, 68, 68, 0.34)",
-                        color: "#ffffff",
-                        borderRadius: 999,
-                        padding: "4px 8px",
-                        fontSize: 10,
-                        fontWeight: 700,
-                        cursor: "pointer",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        gap: 4,
-                      }}
-                    >
-                      <X size={11} />
-                      <span>Deny</span>
-                    </button>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+                    <X size={11} />
+                    <span>Deny</span>
+                  </button>
+                </div>
+              </motion.div>
+            )}
           </div>
 
           {/* Watch Crown Composer */}

@@ -275,7 +275,10 @@ export function useMilkyAssistant({
       if (!ss) return;
 
       const args = { ...rawArgs };
-      if (toolName === "open_app" && typeof args.target === "string") {
+      if (
+        (toolName === "open_app" || toolName === "pin_app_to_bottom_dock") &&
+        typeof args.target === "string"
+      ) {
         args.target = canonicalizeOpenAppTarget(args.target, ss);
       }
 
@@ -528,7 +531,11 @@ export function useMilkyAssistant({
 
           for (const proposed of resp.toolCalls) {
             const args = { ...proposed.arguments };
-            if (proposed.name === "open_app" && typeof args.target === "string") {
+            if (
+              (proposed.name === "open_app" ||
+                proposed.name === "pin_app_to_bottom_dock") &&
+              typeof args.target === "string"
+            ) {
               args.target = canonicalizeOpenAppTarget(
                 args.target,
                 shellStateRef.current ?? ss
