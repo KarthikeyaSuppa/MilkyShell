@@ -15,3 +15,8 @@ pnpm-debug.log*
 *.local
 .DS_Store
 Thumbs.db
+
+# Python voice sidecar caches & virtualenvs
+__pycache__/
+*.pyc
+.venv/
