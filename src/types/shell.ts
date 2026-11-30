@@ -189,6 +189,8 @@ export interface AssistantConfig {
   voiceSidecarUrl: string;
   thinkEnabled: boolean;
   speakReplies: boolean;
+  wakeWord: string;
+  wakeEnabled: boolean;
   safetyMode: AssistantSafetyMode;
   allowlistedApps: string[];
   confirmOverrides: Record<string, boolean>;

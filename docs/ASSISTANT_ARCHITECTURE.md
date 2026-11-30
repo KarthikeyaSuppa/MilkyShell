@@ -69,3 +69,14 @@ Designed specifically for **NVIDIA GeForce RTX 3050 Laptop GPU (4 GB VRAM)**, **
 6. **Phase 6 (Voice — TTS):** Spoken toggle with `piper-tts` sidecar endpoint + immediate browser speech synthesis fallback.
 7. **Phase 7 (Hands-Free Wake & Modes):** One-tap `Active` / `Gaming` (`0 GB` VRAM) / `Idle` switcher + auto-unload (`keep_alive: 0`) + `openWakeWord` hook point.
 8. **Phase 8 (Make It Yours — QLoRA & Notes RAG):** One-click **Export Training JSONL** in the expanded Watch Cockpit to turn verified Chat + Tool Call logs into fine-tuning datasets for Unsloth/Colab -> GGUF -> Ollama, plus direct Sticky Notes search/retrieval tools.
+
+---
+
+## 4. Release Milestones (`v2.0` -> `v2.1`)
+
+- **Version 2.0 (`feat/local-llm-assistant`):**
+  - Personalized Wake Word (`"Wake up Milky"` recommended default + `"Wake up Daddy"` switchable option + prefix stripper + `/wake/config` Python sidecar hook)
+  - Full **Calendar Events Control** (`list_reminders`, `add_calendar_reminder` with `today`/`tomorrow`, `update_calendar_reminder`, `delete_calendar_reminder` gated by confirmation)
+  - Full **Sticky Notes CRUD** (`list_sticky_notes`, `create_sticky_note`, `update_sticky_note` for title/body/append/color/pin/popOut, `delete_sticky_note` gated by confirmation)
+- **Version 2.1 (`feat/v2.1-app-dock-pinning`):**
+  - Open applications via allowlist + installed-app matching and **Pin / Unpin applications directly to the Bottom Dock** (`list_pinned_dock_apps`, `pin_app_to_bottom_dock`, `unpin_app_from_bottom_dock`) with automatic `.exe` icon extraction.

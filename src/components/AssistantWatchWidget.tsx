@@ -1240,9 +1240,19 @@ export function AssistantWatchWidget({
             />
             <SubsystemTile
               title="Wake"
-              detail={runtimeStatus?.sidecarRunning ? "Sidecar" : "Phase 7"}
-              active={Boolean(runtimeStatus?.sidecarRunning)}
-              onClick={() => onOpenExpanded("phases")}
+              detail={
+                !config.wakeEnabled
+                  ? "Paused"
+                  : config.wakeWord.replace(/^wake\s+up\s+/i, "") || "Milky"
+              }
+              active={config.wakeEnabled}
+              onClick={() => {
+                const isMilky = /milky/i.test(config.wakeWord);
+                onUpdateConfig({
+                  wakeWord: isMilky ? "Wake up Daddy" : "Wake up Milky",
+                  wakeEnabled: true,
+                });
+              }}
             />
           </div>
 
