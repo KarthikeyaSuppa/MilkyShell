@@ -21,6 +21,14 @@ use windows::Win32::System::SystemInformation::{
     GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
 
+fn default_wake_word() -> String {
+    "Wake up Dunnu".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantConfig {
@@ -31,6 +39,10 @@ pub struct AssistantConfig {
     pub voice_sidecar_url: String,
     pub think_enabled: bool,
     pub speak_replies: bool,
+    #[serde(default = "default_wake_word")]
+    pub wake_word: String,
+    #[serde(default = "default_true")]
+    pub wake_enabled: bool,
     pub safety_mode: String, // "allowlist" | "strict"
     pub allowlisted_apps: Vec<String>,
     #[serde(default)]
@@ -48,6 +60,8 @@ impl Default for AssistantConfig {
             voice_sidecar_url: "http://127.0.0.1:8765".to_string(),
             think_enabled: false,
             speak_replies: false,
+            wake_word: default_wake_word(),
+            wake_enabled: true,
             safety_mode: "allowlist".to_string(),
             allowlisted_apps: vec![
                 "explorer.exe".to_string(),
@@ -365,7 +379,8 @@ pub fn classify_tool_call(
         | "power_action"
         | "toggle_wifi"
         | "toggle_bluetooth"
-        | "delete_sticky_note" => SafetyGateDecision {
+        | "delete_sticky_note"
+        | "delete_calendar_reminder" => SafetyGateDecision {
             risk_tier: "confirm_required".to_string(),
             decision: "confirm".to_string(),
             reason: format!("Action '{tool_name}' changes system/data state destructively"),
@@ -1343,6 +1358,7 @@ mod tests {
             "toggle_wifi",
             "toggle_bluetooth",
             "delete_sticky_note",
+            "delete_calendar_reminder",
         ] {
             let decision = classify_tool_call(risky, &serde_json::json!({}), &cfg);
             assert_eq!(decision.risk_tier, "confirm_required");

@@ -5,6 +5,7 @@ import {
   buildSystemContextPrompt,
   canonicalizeOpenAppTarget,
   executeApprovedTool,
+  stripWakeWordPrefix,
   tryParseDirectToolPlan,
 } from "../lib/assistantTools";
 import {
@@ -185,6 +186,22 @@ export function useMilkyAssistant({
         },
       };
       persistStore(next);
+      if (
+        (patch.wakeWord !== undefined || patch.wakeEnabled !== undefined) &&
+        runtimeRef.current?.sidecarRunning
+      ) {
+        void fetch(
+          `${next.config.voiceSidecarUrl.replace(/\/$/, "")}/wake/config`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              wake_word: next.config.wakeWord,
+              enabled: next.config.wakeEnabled,
+            }),
+          }
+        ).catch(() => {});
+      }
     },
     [persistStore]
   );
@@ -403,12 +420,12 @@ export function useMilkyAssistant({
 
   const sendPrompt = useCallback(
     async (rawInput: string) => {
-      const text = rawInput.trim();
+      const cfg = storeRef.current.config;
+      const text = stripWakeWordPrefix(rawInput, cfg.wakeWord);
       const ss = shellStateRef.current;
       if (!text || !ss || isBusy) return;
 
       const turnId = `turn-${Date.now()}`;
-      const cfg = storeRef.current.config;
       const isOnline = Boolean(runtimeRef.current?.ollamaRunning);
 
       const directPlan = tryParseDirectToolPlan(text, !isOnline);

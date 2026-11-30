@@ -18,12 +18,19 @@ app = FastAPI(title="MilkyWatch Voice Sidecar", version="0.1.0")
 
 _state: dict[str, object] = {
     "mode": "active",
+    "wake_word": "Wake up Dunnu",
+    "wake_enabled": True,
     "whisper_model": None,
 }
 
 
 class ModeRequest(BaseModel):
     mode: Literal["active", "gaming", "idle"]
+
+
+class WakeConfigRequest(BaseModel):
+    wake_word: str
+    enabled: bool = True
 
 
 class SpeakRequest(BaseModel):
@@ -36,8 +43,18 @@ def health() -> dict[str, object]:
     return {
         "ok": True,
         "mode": _state["mode"],
+        "wake_word": _state["wake_word"],
+        "wake_enabled": _state["wake_enabled"],
         "whisper_loaded": _state["whisper_model"] is not None,
     }
+
+
+@app.post("/wake/config")
+def set_wake_config(req: WakeConfigRequest) -> dict[str, object]:
+    clean = req.wake_word.strip() or "Wake up Dunnu"
+    _state["wake_word"] = clean
+    _state["wake_enabled"] = req.enabled
+    return {"ok": True, "wake_word": clean, "wake_enabled": req.enabled}
 
 
 @app.post("/mode")

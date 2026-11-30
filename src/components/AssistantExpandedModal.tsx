@@ -542,6 +542,80 @@ export function AssistantExpandedModal({
                   </div>
                 )}
               </div>
+
+              <div style={cardBoxStyle}>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    marginBottom: 8,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 700 }}>
+                      Wake Word (openWakeWord · Phase 7)
+                    </div>
+                    <div style={{ fontSize: 11, opacity: 0.72 }}>
+                      &ldquo;Wake up Dunnu&rdquo; gives cleaner acoustic uniqueness
+                      &amp; fewer accidental TV/YouTube false wakes than &ldquo;Wake up Daddy&rdquo;.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateConfig({ wakeEnabled: !config.wakeEnabled })
+                    }
+                    style={pillBtn(config.wakeEnabled)}
+                  >
+                    {config.wakeEnabled ? "Wake ON" : "Wake OFF"}
+                  </button>
+                </div>
+
+                <div
+                  style={{
+                    display: "flex",
+                    gap: 8,
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateConfig({
+                        wakeWord: "Wake up Dunnu",
+                        wakeEnabled: true,
+                      })
+                    }
+                    style={pillBtn(/dunnu/i.test(config.wakeWord))}
+                  >
+                    Wake up Dunnu (Recommended)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateConfig({
+                        wakeWord: "Wake up Daddy",
+                        wakeEnabled: true,
+                      })
+                    }
+                    style={pillBtn(/daddy/i.test(config.wakeWord))}
+                  >
+                    Wake up Daddy
+                  </button>
+                  <input
+                    type="text"
+                    value={config.wakeWord}
+                    onChange={(e) =>
+                      onUpdateConfig({ wakeWord: e.target.value })
+                    }
+                    aria-label="Custom wake phrase"
+                    style={{ ...inputStyle, flex: 1, minWidth: 160 }}
+                  />
+                </div>
+              </div>
             </>
           )}
 

@@ -300,6 +300,30 @@ export const ASSISTANT_TOOL_CATALOG: AssistantToolDefinition[] = [
     },
   },
   {
+    name: "update_sticky_note",
+    label: "Modify Sticky Note",
+    category: "MilkyShell UI",
+    defaultRiskTier: "safe_action",
+    description:
+      "Modify an existing sticky note's title, body content, append entry, color, pin state, or pop-out floating card state.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Existing note title or ID substring" },
+        newTitle: { type: "string" },
+        content: { type: "string", description: "Replace note body text" },
+        appendContent: { type: "string", description: "Append text as a new line entry" },
+        color: {
+          type: "string",
+          enum: ["glass", "lime", "lavender", "amber", "sky", "rose"],
+        },
+        pin: { type: "boolean" },
+        popOut: { type: "boolean" },
+      },
+      required: ["query"],
+    },
+  },
+  {
     name: "delete_sticky_note",
     label: "Delete Sticky Note",
     category: "MilkyShell UI",
@@ -323,18 +347,52 @@ export const ASSISTANT_TOOL_CATALOG: AssistantToolDefinition[] = [
   },
   {
     name: "add_calendar_reminder",
-    label: "Add Reminder",
+    label: "Add Calendar Event",
     category: "MilkyShell UI",
     defaultRiskTier: "safe_action",
-    description: "Add an event to MilkyShell Glossy Calendar.",
+    description: "Add a calendar event/reminder to MilkyShell Glossy Calendar.",
     parameters: {
       type: "object",
       properties: {
         title: { type: "string" },
-        dateIso: { type: "string", description: "YYYY-MM-DD (defaults to today)" },
+        dateIso: {
+          type: "string",
+          description: "YYYY-MM-DD, 'today', or 'tomorrow' (defaults to today)",
+        },
         time: { type: "string", description: "HH:MM 24h (e.g. 14:30)" },
       },
       required: ["title"],
+    },
+  },
+  {
+    name: "update_calendar_reminder",
+    label: "Modify Calendar Event",
+    category: "MilkyShell UI",
+    defaultRiskTier: "safe_action",
+    description: "Update title, date, or time of an existing calendar event/reminder.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Existing event title or ID substring" },
+        newTitle: { type: "string" },
+        dateIso: { type: "string", description: "YYYY-MM-DD, 'today', or 'tomorrow'" },
+        time: { type: "string", description: "HH:MM 24h" },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "delete_calendar_reminder",
+    label: "Delete Calendar Event",
+    category: "MilkyShell UI",
+    defaultRiskTier: "confirm_required",
+    description: "Delete a calendar event/reminder by title or date (requires confirmation).",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Event title, ID, or YYYY-MM-DD" },
+      },
+      required: ["query"],
     },
   },
   {
@@ -529,6 +587,52 @@ export interface ToolExecutionOutcome {
   ok: boolean;
   summary: string;
   data?: unknown;
+}
+
+function formatLocalIsoDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+export function normalizeDateIsoInput(rawDate?: unknown): string {
+  const s = String(rawDate ?? "").trim();
+  const now = new Date();
+  if (!s || s.toLowerCase() === "today") {
+    return formatLocalIsoDate(now);
+  }
+  if (s.toLowerCase() === "tomorrow") {
+    const tom = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    return formatLocalIsoDate(tom);
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    return s;
+  }
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    return formatLocalIsoDate(parsed);
+  }
+  return formatLocalIsoDate(now);
+}
+
+export function stripWakeWordPrefix(raw: string, configuredWakeWord?: string): string {
+  const trimmed = raw.trim();
+  const candidates = [
+    configuredWakeWord?.trim(),
+    "wake up dunnu",
+    "wake up daddy",
+  ].filter((x): x is string => Boolean(x && x.length > 0));
+
+  for (const phrase of candidates) {
+    const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`^${escaped}[\\s,.:;!?-]*`, "i");
+    if (re.test(trimmed)) {
+      const stripped = trimmed.replace(re, "").trim();
+      if (stripped.length > 0) return stripped;
+    }
+  }
+  return trimmed;
 }
 
 function clampPct(n: unknown, fallback = 50): number {
@@ -806,16 +910,92 @@ export async function executeApprovedTool(
       return { ok: true, summary: `Created note '${title}'` };
     }
 
-    case "delete_sticky_note": {
+    case "update_sticky_note": {
       const q = String(args.query ?? "").trim().toLowerCase();
-      const match = ctx.shellState.notes.find((n) =>
-        n.title.toLowerCase().includes(q)
+      if (!q) return { ok: false, summary: "Need note title or ID to modify" };
+      const match = ctx.shellState.notes.find(
+        (n) =>
+          n.id.toLowerCase() === q || n.title.toLowerCase().includes(q)
       );
       if (!match) return { ok: false, summary: `No sticky note matched '${q}'` };
+
+      const validColors: StickyNoteColor[] = [
+        "glass",
+        "lime",
+        "lavender",
+        "amber",
+        "sky",
+        "rose",
+      ];
+      const nextColorRaw = args.color
+        ? (String(args.color).toLowerCase() as StickyNoteColor)
+        : undefined;
+      const nextColor =
+        nextColorRaw && validColors.includes(nextColorRaw)
+          ? nextColorRaw
+          : undefined;
+
+      const append =
+        typeof args.appendContent === "string" ? args.appendContent.trim() : "";
+      const nextContent =
+        typeof args.content === "string"
+          ? args.content
+          : append
+            ? match.content.trim()
+              ? `${match.content.trimEnd()}\n${append}`
+              : append
+            : match.content;
+
+      const nextTitle =
+        typeof args.newTitle === "string" && args.newTitle.trim()
+          ? args.newTitle.trim()
+          : match.title;
+      const nextPin =
+        typeof args.pin === "boolean" ? args.pin : match.isPinned;
+      const nextPop =
+        typeof args.popOut === "boolean" ? args.popOut : match.isPoppedOut;
+
       ctx.mutateShellState((prev) => ({
         ...prev,
-        notes: prev.notes.filter((n) => n.id !== match.id),
+        notes: prev.notes.map((n) =>
+          n.id === match.id
+            ? {
+                ...n,
+                title: nextTitle,
+                content: nextContent,
+                color: nextColor ?? n.color,
+                isPinned: nextPin,
+                isPoppedOut: nextPop,
+                updatedAt: Date.now(),
+              }
+            : n
+        ),
+        alwaysOnNoteId:
+          typeof args.pin === "boolean" && nextPin
+            ? match.id
+            : prev.alwaysOnNoteId,
       }));
+      return { ok: true, summary: `Updated note '${nextTitle}'` };
+    }
+
+    case "delete_sticky_note": {
+      const q = String(args.query ?? "").trim().toLowerCase();
+      const match = ctx.shellState.notes.find(
+        (n) =>
+          n.id.toLowerCase() === q || n.title.toLowerCase().includes(q)
+      );
+      if (!match) return { ok: false, summary: `No sticky note matched '${q}'` };
+      ctx.mutateShellState((prev) => {
+        const remaining = prev.notes.filter((n) => n.id !== match.id);
+        return {
+          ...prev,
+          notes: remaining,
+          alwaysOnNoteId:
+            prev.alwaysOnNoteId === match.id
+              ? (remaining[0]?.id ?? null)
+              : prev.alwaysOnNoteId,
+        };
+      });
       return { ok: true, summary: `Deleted note '${match.title}'` };
     }
 
@@ -845,9 +1025,7 @@ export async function executeApprovedTool(
 
     case "add_calendar_reminder": {
       const title = String(args.title ?? "Reminder").trim() || "Reminder";
-      const dateIso =
-        String(args.dateIso ?? "").trim() ||
-        new Date().toISOString().slice(0, 10);
+      const dateIso = normalizeDateIsoInput(args.dateIso);
       const time = String(args.time ?? "09:00").trim() || "09:00";
       ctx.mutateShellState((prev) => ({
         ...prev,
@@ -856,7 +1034,63 @@ export async function executeApprovedTool(
           { id: `rem-${Date.now()}`, dateIso, time, title },
         ],
       }));
-      return { ok: true, summary: `Reminder '${title}' at ${dateIso} ${time}` };
+      return { ok: true, summary: `Event '${title}' added (${dateIso} ${time})` };
+    }
+
+    case "update_calendar_reminder": {
+      const q = String(args.query ?? "").trim().toLowerCase();
+      if (!q) return { ok: false, summary: "Need calendar event title or ID" };
+      const match = ctx.shellState.reminders.find(
+        (r) =>
+          r.id.toLowerCase() === q ||
+          r.title.toLowerCase().includes(q) ||
+          r.dateIso === q
+      );
+      if (!match) {
+        return { ok: false, summary: `No calendar event matched '${q}'` };
+      }
+      const nextTitle =
+        typeof args.newTitle === "string" && args.newTitle.trim()
+          ? args.newTitle.trim()
+          : match.title;
+      const nextDate = args.dateIso
+        ? normalizeDateIsoInput(args.dateIso)
+        : match.dateIso;
+      const nextTime =
+        typeof args.time === "string" && args.time.trim()
+          ? args.time.trim()
+          : match.time;
+
+      ctx.mutateShellState((prev) => ({
+        ...prev,
+        reminders: prev.reminders.map((r) =>
+          r.id === match.id
+            ? { ...r, title: nextTitle, dateIso: nextDate, time: nextTime }
+            : r
+        ),
+      }));
+      return {
+        ok: true,
+        summary: `Updated event '${nextTitle}' (${nextDate} ${nextTime})`,
+      };
+    }
+
+    case "delete_calendar_reminder": {
+      const q = String(args.query ?? "").trim().toLowerCase();
+      const match = ctx.shellState.reminders.find(
+        (r) =>
+          r.id.toLowerCase() === q ||
+          r.title.toLowerCase().includes(q) ||
+          r.dateIso === q
+      );
+      if (!match) {
+        return { ok: false, summary: `No calendar event matched '${q}'` };
+      }
+      ctx.mutateShellState((prev) => ({
+        ...prev,
+        reminders: prev.reminders.filter((r) => r.id !== match.id),
+      }));
+      return { ok: true, summary: `Deleted event '${match.title}'` };
     }
 
     case "add_web_shortcut": {
@@ -1042,10 +1276,55 @@ export function tryParseDirectToolPlan(
         },
       };
     }
+    if (lc === "editnote" && argStr) {
+      const [query, ...body] = argStr.split("|");
+      const text = body.join("|").trim();
+      const isAppend = text.startsWith("+");
+      return {
+        toolName: "update_sticky_note",
+        arguments: {
+          query: (query ?? "").trim(),
+          ...(isAppend
+            ? { appendContent: text.slice(1).trim() }
+            : { content: text }),
+        },
+      };
+    }
+    if (lc === "delnote" && argStr) {
+      return {
+        toolName: "delete_sticky_note",
+        arguments: { query: argStr },
+      };
+    }
     if (lc === "remind" && argStr) {
+      const [title, datePart, timePart] = argStr.split("|").map((s) => s.trim());
       return {
         toolName: "add_calendar_reminder",
-        arguments: { title: argStr },
+        arguments: {
+          title: title || argStr,
+          ...(datePart ? { dateIso: datePart } : {}),
+          ...(timePart ? { time: timePart } : {}),
+        },
+      };
+    }
+    if (lc === "editremind" && argStr) {
+      const [query, newTitle, datePart, timePart] = argStr
+        .split("|")
+        .map((s) => s.trim());
+      return {
+        toolName: "update_calendar_reminder",
+        arguments: {
+          query: query || "",
+          ...(newTitle ? { newTitle } : {}),
+          ...(datePart ? { dateIso: datePart } : {}),
+          ...(timePart ? { time: timePart } : {}),
+        },
+      };
+    }
+    if (lc === "delremind" && argStr) {
+      return {
+        toolName: "delete_calendar_reminder",
+        arguments: { query: argStr },
       };
     }
     if (lc === "power" && argStr) {
@@ -1054,6 +1333,43 @@ export function tryParseDirectToolPlan(
   }
 
   if (!allowNaturalFallback) return null;
+
+  const delNoteMatch = input.match(/^(?:delete|remove)\s+note\s+(.+)$/i);
+  if (delNoteMatch) {
+    return {
+      toolName: "delete_sticky_note",
+      arguments: { query: delNoteMatch[1].trim() },
+    };
+  }
+  const delEventMatch = input.match(
+    /^(?:delete|remove|cancel)\s+(?:event|reminder|calendar(?:\s+event)?)\s+(.+)$/i
+  );
+  if (delEventMatch) {
+    return {
+      toolName: "delete_calendar_reminder",
+      arguments: { query: delEventMatch[1].trim() },
+    };
+  }
+  const addEventMatch = input.match(
+    /^(?:add|schedule|create)\s+(?:event|reminder|calendar(?:\s+event)?)\s+(.+)$/i
+  );
+  if (addEventMatch) {
+    return {
+      toolName: "add_calendar_reminder",
+      arguments: { title: addEventMatch[1].trim() },
+    };
+  }
+  const addNoteMatch = input.match(
+    /^(?:add|create|new)\s+note\s+([^:|]+)(?:[:|]\s*(.+))?$/i
+  );
+  if (addNoteMatch) {
+    const t = addNoteMatch[1].trim();
+    const c = (addNoteMatch[2] ?? t).trim();
+    return {
+      toolName: "create_sticky_note",
+      arguments: { title: t, content: c, pin: true },
+    };
+  }
 
   if (/\b(ram|vram|gpu|memory|cpu|vitals|battery|status)\b/.test(lower)) {
     return { toolName: "get_system_vitals", arguments: {} };

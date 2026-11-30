@@ -467,6 +467,8 @@ export const DEFAULT_ASSISTANT_CONFIG: AssistantConfig = {
   voiceSidecarUrl: "http://127.0.0.1:8765",
   thinkEnabled: false,
   speakReplies: false,
+  wakeWord: "Wake up Dunnu",
+  wakeEnabled: true,
   safetyMode: "allowlist",
   allowlistedApps: [
     "explorer.exe",
@@ -598,6 +600,7 @@ function classifyFallbackBrowser(
       "toggle_wifi",
       "toggle_bluetooth",
       "delete_sticky_note",
+      "delete_calendar_reminder",
     ].includes(toolName)
   ) {
     return {
