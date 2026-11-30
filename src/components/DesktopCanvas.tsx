@@ -13,6 +13,8 @@ import {
   X,
 } from "lucide-react";
 import { AppGlyph } from "./AppGlyph";
+import { AssistantExpandedModal } from "./AssistantExpandedModal";
+import { AssistantWatchWidget } from "./AssistantWatchWidget";
 import { BootCurtain } from "./BootCurtain";
 import { FloatingStickyNote } from "./FloatingStickyNote";
 import { GlossyAddModal, ModalConfig } from "./GlossyAddModal";
@@ -26,6 +28,7 @@ import { StickyNotesHub } from "./StickyNotesHub";
 import { TopGapHud, TopGapTarget } from "./TopGapHud";
 import { WallpaperLayer } from "./WallpaperLayer";
 import { WidgetRegistry, WidgetSlot } from "./WidgetSlot";
+import { useMilkyAssistant } from "../hooks/useMilkyAssistant";
 import {
   computeAutoArrangeRects,
   getDesktopSafeBounds,
@@ -82,6 +85,9 @@ export function DesktopCanvas() {
   const [lastPickedWidget, setLastPickedWidget] = useState<WidgetKey | null>(
     null
   );
+  const [assistantModalTab, setAssistantModalTab] = useState<
+    "chat" | "resources" | "safety" | "phases" | null
+  >(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const saveTimerRef = useRef<number | null>(null);
@@ -521,6 +527,12 @@ export function DesktopCanvas() {
     setLastPickedWidget(id);
   }, []);
 
+  const assistant = useMilkyAssistant({
+    shellState,
+    mutateShellState: updateShellState,
+    selectWidgetForTransparency: setSelectedWidget,
+  });
+
   const handleRootPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const el = e.target as HTMLElement | null;
     if (!el) return;
@@ -675,6 +687,7 @@ export function DesktopCanvas() {
             ? "Focus Timer"
             : "Mini Apps",
       "web-shortcuts": "Web Shortcuts",
+      assistant: "AI Watch",
       "sticky-notes": "Sticky Notes",
       calendar: "Calendar",
       "bottom-right": brMode === "custom-apps" ? "Custom Apps" : "Wallpaper",
@@ -872,12 +885,12 @@ export function DesktopCanvas() {
           </div>
         </aside>
 
-        {/* Center-Left Column: Zone 2 (Swappable Top Modular Widget) + Zone 3 (Web Shortcuts) */}
+        {/* Center-Left Column: Zone 2 (Swappable Top Slot) + Zone 3 (Web Shortcuts) + AI Watch */}
         <section
           style={{
             display: "flex",
             flexDirection: "column",
-            gap: 14,
+            gap: 11,
             minHeight: 0,
           }}
         >
@@ -893,13 +906,14 @@ export function DesktopCanvas() {
                 "light",
                 selectedWidget === "web-shortcuts"
               ),
-              flex: 1,
+              flex: "0 0 auto",
+              maxHeight: "clamp(145px, 26vh, 210px)",
               minHeight: 0,
-              borderRadius: 26,
-              padding: 16,
+              borderRadius: 24,
+              padding: "13px 14px",
               display: "flex",
               flexDirection: "column",
-              gap: 11,
+              gap: 9,
             }}
           >
             <div
@@ -1079,6 +1093,32 @@ export function DesktopCanvas() {
               )}
             </div>
           </div>
+
+          <AssistantWatchWidget
+            config={assistant.config}
+            messages={assistant.messages}
+            toolLogs={assistant.toolLogs}
+            runtimeStatus={assistant.runtimeStatus}
+            pendingConfirm={assistant.pendingConfirm}
+            isBusy={assistant.isBusy}
+            streamingText={assistant.streamingText}
+            activeToolLabel={assistant.activeToolLabel}
+            pullProgressLabel={assistant.pullProgressLabel}
+            bgOpacity={resolveWidgetBgOpacity(shellState, "assistant")}
+            isSelectedForTransparency={selectedWidget === "assistant"}
+            onSelectForTransparency={() => handleSelectWidget("assistant")}
+            onSendPrompt={assistant.sendPrompt}
+            onResolveConfirm={assistant.resolveConfirm}
+            onReplayTool={assistant.replayTool}
+            onSetMode={assistant.setMode}
+            onUpdateConfig={assistant.updateConfig}
+            onToggleToolConfirm={assistant.toggleToolConfirm}
+            onRefreshStatus={assistant.refreshStatus}
+            onStartOllama={assistant.startOllama}
+            onUnloadVram={assistant.unloadVram}
+            onPullModel={assistant.pullModel}
+            onOpenExpanded={(tab) => setAssistantModalTab(tab ?? "chat")}
+          />
         </section>
 
         {/* Zone 4: Center-Right Wide Column — Sticky Notes Hub */}
@@ -1139,6 +1179,29 @@ export function DesktopCanvas() {
             onDockBack={handleTogglePopOut}
           />
         ))}
+      </AnimatePresence>
+
+      {/* Expanded AI Watch Cockpit Modal */}
+      <AnimatePresence>
+        {assistantModalTab && (
+          <AssistantExpandedModal
+            initialTab={assistantModalTab}
+            config={assistant.config}
+            messages={assistant.messages}
+            toolLogs={assistant.toolLogs}
+            runtimeStatus={assistant.runtimeStatus}
+            pullProgressLabel={assistant.pullProgressLabel}
+            onClose={() => setAssistantModalTab(null)}
+            onUpdateConfig={assistant.updateConfig}
+            onSetMode={assistant.setMode}
+            onRefreshStatus={assistant.refreshStatus}
+            onStartOllama={assistant.startOllama}
+            onUnloadVram={assistant.unloadVram}
+            onPullModel={assistant.pullModel}
+            onClearHistory={assistant.clearHistory}
+            onExportTraining={assistant.exportTraining}
+          />
+        )}
       </AnimatePresence>
 
       {/* Glossy '+' Modal for Apps (.exe/.lnk + Icons) & HTTP Shortcuts */}
