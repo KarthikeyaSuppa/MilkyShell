@@ -1,4 +1,5 @@
 mod apps;
+mod assistant;
 mod media;
 mod state;
 mod system;
@@ -7,6 +8,14 @@ mod windows_mgr;
 use apps::{
     extract_icon_data_url, hydrate_missing_icons, pick_application_dialog, scan_installed_apps,
     InstalledAppInfo, PickedAppInfo,
+};
+use assistant::{
+    append_tool_audit_log, classify_tool_call, clear_assistant_history_store,
+    export_phase8_training_jsonl, get_runtime_status, load_assistant_store,
+    pull_ollama_model_stream, read_hardware_vitals, run_ollama_chat_turn, save_assistant_store,
+    start_ollama_daemon, unload_loaded_models, AssistantConfig, AssistantRuntimeStatus,
+    AssistantStore, HardwareVitals, OllamaHistoryMessage, OllamaTurnResponse, SafetyGateDecision,
+    ToolCallAuditEntry, TrainingExportResult,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use media::{dispatch_media_action, fetch_media_session, MediaSessionInfo};
@@ -34,7 +43,9 @@ use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use windows_mgr::{
     close_hwnd, enumerate_background_processes, enumerate_open_windows, focus_or_toggle_hwnd,
-    terminate_process_pid, toggle_show_desktop_windows, BackgroundProcessInfo, OpenWindowInfo,
+    focus_window_strict_hwnd, start_alt_tab_hook, stop_alt_tab_hook, terminate_process_pid,
+    tile_open_windows_on_monitor, toggle_show_desktop_windows, BackgroundProcessInfo,
+    OpenWindowInfo,
 };
 
 #[cfg(target_os = "windows")]
@@ -158,6 +169,7 @@ fn assert_window_bottom(window: &WebviewWindow) {
 struct ShellCleanupGuard;
 impl Drop for ShellCleanupGuard {
     fn drop(&mut self) {
+        stop_alt_tab_hook();
         set_native_taskbar_visible(true);
     }
 }
@@ -259,6 +271,7 @@ fn restore_native_taskbar() {
 
 #[tauri::command]
 fn quit_milkyshell(app: tauri::AppHandle) {
+    stop_alt_tab_hook();
     set_native_taskbar_visible(true);
     app.exit(0);
 }
@@ -352,6 +365,16 @@ async fn list_open_windows() -> Result<Vec<OpenWindowInfo>, String> {
 #[tauri::command]
 fn focus_or_toggle_window(hwnd: isize) -> Result<(), String> {
     focus_or_toggle_hwnd(hwnd)
+}
+
+#[tauri::command]
+fn focus_window_strict(hwnd: isize) -> Result<(), String> {
+    focus_window_strict_hwnd(hwnd)
+}
+
+#[tauri::command]
+fn tile_open_windows(app: tauri::AppHandle, layout: String) -> Result<usize, String> {
+    tile_open_windows_on_monitor(&app, &layout)
 }
 
 #[tauri::command]
@@ -526,6 +549,104 @@ fn emit_boot_complete(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn get_assistant_store_cmd() -> Result<AssistantStore, String> {
+    load_assistant_store()
+}
+
+#[tauri::command]
+fn save_assistant_store_cmd(store: AssistantStore) -> Result<(), String> {
+    save_assistant_store(store)
+}
+
+#[tauri::command]
+fn append_assistant_audit_cmd(entry: ToolCallAuditEntry) -> Result<(), String> {
+    append_tool_audit_log(entry)
+}
+
+#[tauri::command]
+fn clear_assistant_history_cmd() -> Result<AssistantStore, String> {
+    clear_assistant_history_store()
+}
+
+#[tauri::command]
+fn classify_assistant_tool_cmd(
+    tool_name: String,
+    arguments: serde_json::Value,
+    config: AssistantConfig,
+) -> SafetyGateDecision {
+    classify_tool_call(&tool_name, &arguments, &config)
+}
+
+#[tauri::command]
+async fn get_assistant_runtime_status_cmd(
+    config: AssistantConfig,
+) -> Result<AssistantRuntimeStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || get_runtime_status(&config))
+        .await
+        .map_err(|e| format!("Assistant runtime check error: {e}"))
+}
+
+#[tauri::command]
+async fn get_hardware_vitals_cmd() -> Result<HardwareVitals, String> {
+    tauri::async_runtime::spawn_blocking(read_hardware_vitals)
+        .await
+        .map_err(|e| format!("Hardware vitals error: {e}"))
+}
+
+#[tauri::command]
+async fn start_ollama_service_cmd(base_url: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || start_ollama_daemon(&base_url))
+        .await
+        .map_err(|e| format!("Start Ollama task error: {e}"))?
+}
+
+#[tauri::command]
+async fn unload_ollama_models_cmd(config: AssistantConfig) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || unload_loaded_models(&config))
+        .await
+        .map_err(|e| format!("Unload Ollama task error: {e}"))?
+}
+
+#[tauri::command]
+async fn pull_ollama_model_cmd(
+    app: tauri::AppHandle,
+    base_url: String,
+    model: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || pull_ollama_model_stream(&app, &base_url, &model))
+        .await
+        .map_err(|e| format!("Pull model task error: {e}"))?
+}
+
+#[tauri::command]
+async fn assistant_ollama_chat_cmd(
+    app: tauri::AppHandle,
+    config: AssistantConfig,
+    history: Vec<OllamaHistoryMessage>,
+    tools_schema: Vec<serde_json::Value>,
+    system_context: String,
+    turn_id: String,
+) -> Result<OllamaTurnResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        run_ollama_chat_turn(
+            &app,
+            &config,
+            history,
+            tools_schema,
+            system_context,
+            turn_id,
+        )
+    })
+    .await
+    .map_err(|e| format!("Assistant chat task error: {e}"))?
+}
+
+#[tauri::command]
+fn export_assistant_training_cmd() -> Result<TrainingExportResult, String> {
+    export_phase8_training_jsonl()
+}
+
 fn reload_shell_windows(app: &tauri::AppHandle, runtime: &OverlayRuntime) {
     runtime.boot_complete.store(false, Ordering::Relaxed);
     if let Ok(mut guard) = runtime.interactive_rects.lock() {
@@ -615,6 +736,7 @@ pub fn run() {
 
     let default_panic = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        stop_alt_tab_hook();
         set_native_taskbar_visible(true);
         default_panic(info);
     }));
@@ -687,6 +809,7 @@ pub fn run() {
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "reload" => reload_shell_windows(app, &runtime_for_tray),
                     "quit" => {
+                        stop_alt_tab_hook();
                         set_native_taskbar_visible(true);
                         app.exit(0);
                     }
@@ -701,11 +824,14 @@ pub fn run() {
                 Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyQ);
             let reload_shortcut =
                 Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyR);
+            let switcher_shortcut =
+                Shortcut::new(Some(Modifiers::ALT), Code::Backquote);
 
             let _ = app
                 .global_shortcut()
                 .on_shortcut(quit_shortcut, |app, _shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
+                        stop_alt_tab_hook();
                         set_native_taskbar_visible(true);
                         app.exit(0);
                     }
@@ -720,10 +846,21 @@ pub fn run() {
                     }
                 });
 
+            let _ = app
+                .global_shortcut()
+                .on_shortcut(switcher_shortcut, |app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        let _ = app.emit_to("shell-bar", "milkyshell:toggle-switcher", true);
+                    }
+                });
+
+            start_alt_tab_hook(app.handle().clone());
+
             Ok(())
         })
         .on_window_event(|_window, event| {
             if let WindowEvent::Destroyed = event {
+                stop_alt_tab_hook();
                 set_native_taskbar_visible(true);
             }
         })
@@ -742,6 +879,8 @@ pub fn run() {
             list_installed_apps,
             list_open_windows,
             focus_or_toggle_window,
+            focus_window_strict,
+            tile_open_windows,
             close_window_by_hwnd,
             toggle_show_desktop,
             list_background_processes,
@@ -761,7 +900,19 @@ pub fn run() {
             trigger_cast_flyout,
             save_custom_wallpaper,
             load_wallpaper_data_url,
-            emit_boot_complete
+            emit_boot_complete,
+            get_assistant_store_cmd,
+            save_assistant_store_cmd,
+            append_assistant_audit_cmd,
+            clear_assistant_history_cmd,
+            classify_assistant_tool_cmd,
+            get_assistant_runtime_status_cmd,
+            get_hardware_vitals_cmd,
+            start_ollama_service_cmd,
+            unload_ollama_models_cmd,
+            pull_ollama_model_cmd,
+            assistant_ollama_chat_cmd,
+            export_assistant_training_cmd
         ])
         .run(tauri::generate_context!())
         .expect("error while running MilkyShell");

@@ -1,14 +1,24 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
+  AssistantConfig,
+  AssistantRuntimeStatus,
+  AssistantStore,
   BackgroundProcessInfo,
+  HardwareVitals,
   InstalledAppInfo,
   MediaSessionInfo,
+  OllamaHistoryMessage,
+  OllamaTurnResponse,
   OpenWindowInfo,
   OverlayRect,
   PickedAppInfo,
   PowerAction,
+  SafetyGateDecision,
   ShellState,
   SystemStatusInfo,
+  TileLayout,
+  ToolCallAuditEntry,
+  TrainingExportResult,
 } from "../types/shell";
 
 export const DEFAULT_SHELL_STATE: ShellState = {
@@ -310,6 +320,16 @@ export async function focusOrToggleWindow(hwnd: number): Promise<void> {
   await invoke("focus_or_toggle_window", { hwnd });
 }
 
+export async function focusWindowStrict(hwnd: number): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("focus_window_strict", { hwnd });
+}
+
+export async function tileOpenWindows(layout: TileLayout): Promise<number> {
+  if (!isTauriRuntime()) return 0;
+  return await invoke<number>("tile_open_windows", { layout });
+}
+
 export async function closeWindowByHwnd(hwnd: number): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("close_window_by_hwnd", { hwnd });
@@ -437,4 +457,299 @@ export async function setAutostartEnabled(enabled: boolean): Promise<boolean> {
 export async function openStateDirectory(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("open_state_directory");
+}
+
+export const DEFAULT_ASSISTANT_CONFIG: AssistantConfig = {
+  mode: "active",
+  activeModel: "qwen3.5:2b",
+  gamingCpuModel: "qwen3.5:0.8b",
+  ollamaBaseUrl: "http://127.0.0.1:11434",
+  voiceSidecarUrl: "http://127.0.0.1:8765",
+  thinkEnabled: false,
+  speakReplies: false,
+  wakeWord: "Wake up Milky",
+  wakeEnabled: true,
+  safetyMode: "allowlist",
+  allowlistedApps: [
+    "explorer.exe",
+    "notepad.exe",
+    "calc.exe",
+    "wt.exe",
+    "windowsterminal.exe",
+    "msedge.exe",
+    "chrome.exe",
+    "code.exe",
+    "taskmgr.exe",
+    "mspaint.exe",
+    "control.exe",
+    "cmd.exe",
+    "resmon.exe",
+    "ms-settings:",
+    "ms-screenclip:",
+    "shell:desktop",
+    "shell:downloads",
+    "shell:personal",
+  ],
+  confirmOverrides: {},
+  customSystemPrompt:
+    "You are MilkyWatch AI inside MilkyShell (Windows 11). Be ultra-concise (smartwatch style). Use tool calling directly when the user asks to inspect or control the desktop or MilkyShell widgets.",
+};
+
+export const DEFAULT_ASSISTANT_STORE: AssistantStore = {
+  config: DEFAULT_ASSISTANT_CONFIG,
+  messages: [],
+  toolLogs: [],
+};
+
+const MOCK_PREVIEW_STORAGE_KEY = "milkyshell:assistant-preview-store";
+
+export async function getAssistantStore(): Promise<AssistantStore> {
+  if (!isTauriRuntime()) {
+    try {
+      const raw = localStorage.getItem(MOCK_PREVIEW_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<AssistantStore>;
+        return {
+          config: { ...DEFAULT_ASSISTANT_CONFIG, ...(parsed.config ?? {}) },
+          messages: parsed.messages ?? [],
+          toolLogs: parsed.toolLogs ?? [],
+        };
+      }
+    } catch {
+      // ignore storage failure
+    }
+    return DEFAULT_ASSISTANT_STORE;
+  }
+  const loaded = await invoke<Partial<AssistantStore>>("get_assistant_store_cmd");
+  return {
+    config: { ...DEFAULT_ASSISTANT_CONFIG, ...(loaded.config ?? {}) },
+    messages: loaded.messages ?? [],
+    toolLogs: loaded.toolLogs ?? [],
+  };
+}
+
+export async function saveAssistantStore(store: AssistantStore): Promise<void> {
+  if (!isTauriRuntime()) {
+    try {
+      localStorage.setItem(MOCK_PREVIEW_STORAGE_KEY, JSON.stringify(store));
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  await invoke("save_assistant_store_cmd", { store });
+}
+
+export async function appendAssistantAudit(
+  entry: ToolCallAuditEntry
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("append_assistant_audit_cmd", { entry });
+}
+
+export async function clearAssistantHistory(): Promise<AssistantStore> {
+  if (!isTauriRuntime()) {
+    const cur = await getAssistantStore();
+    const next: AssistantStore = {
+      ...cur,
+      messages: [],
+      toolLogs: [],
+    };
+    await saveAssistantStore(next);
+    return next;
+  }
+  return await invoke<AssistantStore>("clear_assistant_history_cmd");
+}
+
+function classifyFallbackBrowser(
+  toolName: string,
+  args: Record<string, unknown>,
+  config: AssistantConfig
+): SafetyGateDecision {
+  const overrideConfirm = config.confirmOverrides?.[toolName];
+  if (overrideConfirm === true) {
+    return {
+      riskTier: "confirm_required",
+      decision: "confirm",
+      reason: `User policy requires confirmation for '${toolName}'`,
+    };
+  }
+  if (
+    [
+      "get_time_and_date",
+      "get_system_vitals",
+      "list_open_windows",
+      "list_sticky_notes",
+      "list_reminders",
+      "list_web_shortcuts",
+      "list_background_processes",
+      "list_installed_apps",
+    ].includes(toolName)
+  ) {
+    return {
+      riskTier: "safe_read",
+      decision: "allow",
+      reason: "Read-only inspection tool",
+    };
+  }
+  if (
+    [
+      "close_window",
+      "terminate_process",
+      "power_action",
+      "toggle_wifi",
+      "toggle_bluetooth",
+      "delete_sticky_note",
+      "delete_calendar_reminder",
+    ].includes(toolName)
+  ) {
+    return {
+      riskTier: "confirm_required",
+      decision: "confirm",
+      reason: `Action '${toolName}' changes system/data state destructively`,
+    };
+  }
+  if (toolName === "open_app") {
+    const tgt = String(args.target ?? "").trim().toLowerCase();
+    const stem = tgt.split(/[\\/]/).pop() ?? tgt;
+    const isHttp = tgt.startsWith("https://") || tgt.startsWith("http://");
+    const allowed = config.allowlistedApps.some((a) => {
+      const n = a.trim().toLowerCase();
+      return n === tgt || n === stem;
+    });
+    if (config.safetyMode === "strict" || (!allowed && !isHttp)) {
+      return {
+        riskTier: "confirm_required",
+        decision: "confirm",
+        reason: `'${tgt}' requires confirmation before launch`,
+      };
+    }
+  }
+  if (config.safetyMode === "strict" && overrideConfirm !== false) {
+    return {
+      riskTier: "safe_action",
+      decision: "confirm",
+      reason: "Strict Safety Mode enabled",
+    };
+  }
+  return {
+    riskTier: "safe_action",
+    decision: "allow",
+    reason: "Safe desktop/MilkyShell UI control",
+  };
+}
+
+export async function classifyAssistantTool(
+  toolName: string,
+  argumentsObj: Record<string, unknown>,
+  config: AssistantConfig
+): Promise<SafetyGateDecision> {
+  if (!isTauriRuntime()) {
+    return classifyFallbackBrowser(toolName, argumentsObj, config);
+  }
+  return await invoke<SafetyGateDecision>("classify_assistant_tool_cmd", {
+    toolName,
+    arguments: argumentsObj,
+    config,
+  });
+}
+
+export async function getHardwareVitals(): Promise<HardwareVitals> {
+  if (!isTauriRuntime()) {
+    return {
+      ramTotalMb: 16080,
+      ramUsedMb: 9420,
+      ramFreeMb: 6660,
+      gpuName: "NVIDIA GeForce RTX 3050 Laptop GPU",
+      vramTotalMb: 4096,
+      vramUsedMb: 132,
+      vramFreeMb: 3964,
+      gpuUtilPct: 4,
+      uptimeMins: 145,
+    };
+  }
+  return await invoke<HardwareVitals>("get_hardware_vitals_cmd");
+}
+
+export async function getAssistantRuntimeStatus(
+  config: AssistantConfig
+): Promise<AssistantRuntimeStatus> {
+  if (!isTauriRuntime()) {
+    const hardware = await getHardwareVitals();
+    return {
+      ollamaInstalled: true,
+      ollamaRunning: false,
+      sidecarRunning: false,
+      loadedModels: [],
+      installedModels: [
+        {
+          name: "qwen3.5:2b",
+          sizeMb: 1850,
+          parameterSize: "2.0B",
+          quantization: "Q4_K_M",
+          isLoaded: config.mode === "active",
+          vramMb: config.mode === "active" ? 2480 : 0,
+        },
+        {
+          name: "qwen3.5:0.8b",
+          sizeMb: 620,
+          parameterSize: "0.8B",
+          quantization: "Q4_K_M",
+          isLoaded: false,
+          vramMb: 0,
+        },
+      ],
+      hardware,
+      lastError: "Preview mode (desktop Ollama bridge runs in Tauri runtime)",
+    };
+  }
+  return await invoke<AssistantRuntimeStatus>("get_assistant_runtime_status_cmd", {
+    config,
+  });
+}
+
+export async function startOllamaService(baseUrl: string): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return await invoke<boolean>("start_ollama_service_cmd", { baseUrl });
+}
+
+export async function unloadOllamaModels(
+  config: AssistantConfig
+): Promise<string[]> {
+  if (!isTauriRuntime()) return [];
+  return await invoke<string[]>("unload_ollama_models_cmd", { config });
+}
+
+export async function pullOllamaModel(
+  baseUrl: string,
+  model: string
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("pull_ollama_model_cmd", { baseUrl, model });
+}
+
+export async function assistantOllamaChat(
+  config: AssistantConfig,
+  history: OllamaHistoryMessage[],
+  toolsSchema: unknown[],
+  systemContext: string,
+  turnId: string
+): Promise<OllamaTurnResponse> {
+  if (!isTauriRuntime()) {
+    throw new Error("Ollama native runtime is inactive in browser preview");
+  }
+  return await invoke<OllamaTurnResponse>("assistant_ollama_chat_cmd", {
+    config,
+    history,
+    toolsSchema,
+    systemContext,
+    turnId,
+  });
+}
+
+export async function exportAssistantTraining(): Promise<TrainingExportResult> {
+  if (!isTauriRuntime()) {
+    return { path: "training_data.jsonl", recordCount: 0 };
+  }
+  return await invoke<TrainingExportResult>("export_assistant_training_cmd");
 }
