@@ -1,4 +1,5 @@
 mod apps;
+mod assistant;
 mod media;
 mod state;
 mod system;
@@ -7,6 +8,14 @@ mod windows_mgr;
 use apps::{
     extract_icon_data_url, hydrate_missing_icons, pick_application_dialog, scan_installed_apps,
     InstalledAppInfo, PickedAppInfo,
+};
+use assistant::{
+    append_tool_audit_log, classify_tool_call, clear_assistant_history_store,
+    export_phase8_training_jsonl, get_runtime_status, load_assistant_store,
+    pull_ollama_model_stream, read_hardware_vitals, run_ollama_chat_turn, save_assistant_store,
+    start_ollama_daemon, unload_loaded_models, AssistantConfig, AssistantRuntimeStatus,
+    AssistantStore, HardwareVitals, OllamaHistoryMessage, OllamaTurnResponse, SafetyGateDecision,
+    ToolCallAuditEntry, TrainingExportResult,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use media::{dispatch_media_action, fetch_media_session, MediaSessionInfo};
@@ -540,6 +549,104 @@ fn emit_boot_complete(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn get_assistant_store_cmd() -> Result<AssistantStore, String> {
+    load_assistant_store()
+}
+
+#[tauri::command]
+fn save_assistant_store_cmd(store: AssistantStore) -> Result<(), String> {
+    save_assistant_store(store)
+}
+
+#[tauri::command]
+fn append_assistant_audit_cmd(entry: ToolCallAuditEntry) -> Result<(), String> {
+    append_tool_audit_log(entry)
+}
+
+#[tauri::command]
+fn clear_assistant_history_cmd() -> Result<AssistantStore, String> {
+    clear_assistant_history_store()
+}
+
+#[tauri::command]
+fn classify_assistant_tool_cmd(
+    tool_name: String,
+    arguments: serde_json::Value,
+    config: AssistantConfig,
+) -> SafetyGateDecision {
+    classify_tool_call(&tool_name, &arguments, &config)
+}
+
+#[tauri::command]
+async fn get_assistant_runtime_status_cmd(
+    config: AssistantConfig,
+) -> Result<AssistantRuntimeStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || get_runtime_status(&config))
+        .await
+        .map_err(|e| format!("Assistant runtime check error: {e}"))
+}
+
+#[tauri::command]
+async fn get_hardware_vitals_cmd() -> Result<HardwareVitals, String> {
+    tauri::async_runtime::spawn_blocking(read_hardware_vitals)
+        .await
+        .map_err(|e| format!("Hardware vitals error: {e}"))
+}
+
+#[tauri::command]
+async fn start_ollama_service_cmd(base_url: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || start_ollama_daemon(&base_url))
+        .await
+        .map_err(|e| format!("Start Ollama task error: {e}"))?
+}
+
+#[tauri::command]
+async fn unload_ollama_models_cmd(config: AssistantConfig) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || unload_loaded_models(&config))
+        .await
+        .map_err(|e| format!("Unload Ollama task error: {e}"))?
+}
+
+#[tauri::command]
+async fn pull_ollama_model_cmd(
+    app: tauri::AppHandle,
+    base_url: String,
+    model: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || pull_ollama_model_stream(&app, &base_url, &model))
+        .await
+        .map_err(|e| format!("Pull model task error: {e}"))?
+}
+
+#[tauri::command]
+async fn assistant_ollama_chat_cmd(
+    app: tauri::AppHandle,
+    config: AssistantConfig,
+    history: Vec<OllamaHistoryMessage>,
+    tools_schema: Vec<serde_json::Value>,
+    system_context: String,
+    turn_id: String,
+) -> Result<OllamaTurnResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        run_ollama_chat_turn(
+            &app,
+            &config,
+            history,
+            tools_schema,
+            system_context,
+            turn_id,
+        )
+    })
+    .await
+    .map_err(|e| format!("Assistant chat task error: {e}"))?
+}
+
+#[tauri::command]
+fn export_assistant_training_cmd() -> Result<TrainingExportResult, String> {
+    export_phase8_training_jsonl()
+}
+
 fn reload_shell_windows(app: &tauri::AppHandle, runtime: &OverlayRuntime) {
     runtime.boot_complete.store(false, Ordering::Relaxed);
     if let Ok(mut guard) = runtime.interactive_rects.lock() {
@@ -793,7 +900,19 @@ pub fn run() {
             trigger_cast_flyout,
             save_custom_wallpaper,
             load_wallpaper_data_url,
-            emit_boot_complete
+            emit_boot_complete,
+            get_assistant_store_cmd,
+            save_assistant_store_cmd,
+            append_assistant_audit_cmd,
+            clear_assistant_history_cmd,
+            classify_assistant_tool_cmd,
+            get_assistant_runtime_status_cmd,
+            get_hardware_vitals_cmd,
+            start_ollama_service_cmd,
+            unload_ollama_models_cmd,
+            pull_ollama_model_cmd,
+            assistant_ollama_chat_cmd,
+            export_assistant_training_cmd
         ])
         .run(tauri::generate_context!())
         .expect("error while running MilkyShell");

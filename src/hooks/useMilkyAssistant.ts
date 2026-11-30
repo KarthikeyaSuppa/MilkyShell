@@ -1,0 +1,854 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import {
+  buildOllamaToolsPayload,
+  buildSystemContextPrompt,
+  canonicalizeOpenAppTarget,
+  executeApprovedTool,
+  tryParseDirectToolPlan,
+} from "../lib/assistantTools";
+import {
+  appendAssistantAudit,
+  assistantOllamaChat,
+  classifyAssistantTool,
+  clearAssistantHistory,
+  DEFAULT_ASSISTANT_STORE,
+  exportAssistantTraining,
+  getAssistantRuntimeStatus,
+  getAssistantStore,
+  isTauriRuntime,
+  pullOllamaModel,
+  saveAssistantStore,
+  startOllamaService,
+  unloadOllamaModels,
+} from "../lib/tauri";
+import {
+  AssistantConfig,
+  AssistantMode,
+  AssistantRuntimeStatus,
+  AssistantStore,
+  ChatMessageEntry,
+  ChatToolCallRef,
+  OllamaHistoryMessage,
+  PendingToolConfirmation,
+  ShellState,
+  ToolCallAuditEntry,
+  TrainingExportResult,
+  TransparencyWidgetId,
+} from "../types/shell";
+
+interface UseMilkyAssistantOptions {
+  shellState: ShellState | null;
+  mutateShellState: (updater: (prev: ShellState) => ShellState) => void;
+  selectWidgetForTransparency: (widget: TransparencyWidgetId) => void;
+}
+
+export function useMilkyAssistant({
+  shellState,
+  mutateShellState,
+  selectWidgetForTransparency,
+}: UseMilkyAssistantOptions) {
+  const [store, setStore] = useState<AssistantStore>(DEFAULT_ASSISTANT_STORE);
+  const [runtimeStatus, setRuntimeStatus] =
+    useState<AssistantRuntimeStatus | null>(null);
+  const [pendingConfirm, setPendingConfirm] =
+    useState<PendingToolConfirmation | null>(null);
+  const [isBusy, setIsBusy] = useState(false);
+  const [streamingText, setStreamingText] = useState("");
+  const [activeToolLabel, setActiveToolLabel] = useState<string | null>(null);
+  const [pullProgressLabel, setPullProgressLabel] = useState<string | null>(
+    null
+  );
+
+  const storeRef = useRef(store);
+  const shellStateRef = useRef(shellState);
+  const runtimeRef = useRef(runtimeStatus);
+
+  useEffect(() => {
+    storeRef.current = store;
+  }, [store]);
+
+  useEffect(() => {
+    shellStateRef.current = shellState;
+  }, [shellState]);
+
+  useEffect(() => {
+    runtimeRef.current = runtimeStatus;
+  }, [runtimeStatus]);
+
+  const persistStore = useCallback((next: AssistantStore) => {
+    storeRef.current = next;
+    setStore(next);
+    void saveAssistantStore(next);
+  }, []);
+
+  const refreshStatus = useCallback(
+    async (cfgOverride?: AssistantConfig) => {
+      const cfg = cfgOverride ?? storeRef.current.config;
+      try {
+        const nextStatus = await getAssistantRuntimeStatus(cfg);
+        runtimeRef.current = nextStatus;
+        setRuntimeStatus(nextStatus);
+      } catch {
+        // Ignore transient status failures
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    async function init() {
+      const loaded = await getAssistantStore();
+      if (cancelled) return;
+      storeRef.current = loaded;
+      setStore(loaded);
+      await refreshStatus(loaded.config);
+    }
+    void init();
+
+    const pollTimer = window.setInterval(() => {
+      void refreshStatus();
+    }, 15000);
+
+    let unlistenToken: (() => void) | undefined;
+    let unlistenPull: (() => void) | undefined;
+
+    if (isTauriRuntime()) {
+      void listen<{ turnId: string; delta: string }>(
+        "milkyshell:assistant-token",
+        (event) => {
+          if (!cancelled && event.payload?.delta) {
+            setStreamingText((prev) => prev + event.payload.delta);
+          }
+        }
+      ).then((fn) => {
+        unlistenToken = fn;
+      });
+
+      void listen<{
+        model: string;
+        status: string;
+        completed: number;
+        total: number;
+      }>("milkyshell:assistant-pull", (event) => {
+        if (cancelled || !event.payload) return;
+        const { model, status, completed, total } = event.payload;
+        if (total > 0) {
+          const pct = Math.min(100, Math.round((completed / total) * 100));
+          setPullProgressLabel(`${model}: ${status} (${pct}%)`);
+        } else {
+          setPullProgressLabel(`${model}: ${status}`);
+        }
+      }).then((fn) => {
+        unlistenPull = fn;
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(pollTimer);
+      unlistenToken?.();
+      unlistenPull?.();
+    };
+  }, [refreshStatus]);
+
+  const speakIfEnabled = useCallback((text: string, cfg: AssistantConfig) => {
+    if (!cfg.speakReplies || !text.trim()) return;
+    if (runtimeRef.current?.sidecarRunning) {
+      void fetch(`${cfg.voiceSidecarUrl.replace(/\/$/, "")}/tts/speak`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: text.slice(0, 300) }),
+      }).catch(() => {});
+      return;
+    }
+    if ("speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(text.slice(0, 260));
+        utter.rate = 1.06;
+        window.speechSynthesis.speak(utter);
+      } catch {
+        // Ignore speech API failure
+      }
+    }
+  }, []);
+
+  const updateConfig = useCallback(
+    (patch: Partial<AssistantConfig>) => {
+      const next: AssistantStore = {
+        ...storeRef.current,
+        config: {
+          ...storeRef.current.config,
+          ...patch,
+        },
+      };
+      persistStore(next);
+    },
+    [persistStore]
+  );
+
+  const toggleToolConfirm = useCallback(
+    (toolName: string, requireConfirm: boolean) => {
+      const nextOverrides = {
+        ...storeRef.current.config.confirmOverrides,
+        [toolName]: requireConfirm,
+      };
+      updateConfig({ confirmOverrides: nextOverrides });
+    },
+    [updateConfig]
+  );
+
+  const setMode = useCallback(
+    async (mode: AssistantMode) => {
+      const nextCfg: AssistantConfig = {
+        ...storeRef.current.config,
+        mode,
+      };
+      persistStore({
+        ...storeRef.current,
+        config: nextCfg,
+      });
+      if (mode === "gaming" || mode === "idle") {
+        try {
+          await unloadOllamaModels(nextCfg);
+        } catch {
+          // Ignore unload when Ollama isn't running
+        }
+      }
+      await refreshStatus(nextCfg);
+    },
+    [persistStore, refreshStatus]
+  );
+
+  const buildExecContext = useCallback(
+    () => ({
+      shellState: shellStateRef.current!,
+      assistantConfig: storeRef.current.config,
+      runtimeStatus: runtimeRef.current,
+      mutateShellState,
+      setAssistantMode: setMode,
+      selectWidgetForTransparency,
+    }),
+    [mutateShellState, setMode, selectWidgetForTransparency]
+  );
+
+  const recordAudit = useCallback(
+    (entry: ToolCallAuditEntry) => {
+      const next: AssistantStore = {
+        ...storeRef.current,
+        toolLogs: [entry, ...storeRef.current.toolLogs].slice(0, 300),
+      };
+      persistStore(next);
+      void appendAssistantAudit(entry);
+    },
+    [persistStore]
+  );
+
+  const runDirectSingleTool = useCallback(
+    async (
+      turnId: string,
+      toolName: string,
+      rawArgs: Record<string, unknown>,
+      source: "direct" | "replay",
+      userMessageText?: string
+    ) => {
+      const ss = shellStateRef.current;
+      if (!ss) return;
+
+      const args = { ...rawArgs };
+      if (toolName === "open_app" && typeof args.target === "string") {
+        args.target = canonicalizeOpenAppTarget(args.target, ss);
+      }
+
+      const cfg = storeRef.current.config;
+      const decision = await classifyAssistantTool(toolName, args, cfg);
+      const toolRefId = `tc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const msgId = `msg-a-${Date.now()}`;
+
+      let currentMessages = [...storeRef.current.messages];
+      if (userMessageText) {
+        currentMessages.push({
+          id: `msg-u-${Date.now()}`,
+          role: "user",
+          content: userMessageText,
+          timestampMs: Date.now(),
+          modelUsed: cfg.mode === "gaming" ? cfg.gamingCpuModel : cfg.activeModel,
+          toolCalls: [],
+        });
+      }
+
+      if (decision.decision === "block") {
+        const ref: ChatToolCallRef = {
+          id: toolRefId,
+          name: toolName,
+          arguments: args,
+          status: "blocked",
+          riskTier: decision.riskTier,
+          summary: decision.reason,
+          durationMs: 0,
+        };
+        currentMessages.push({
+          id: msgId,
+          role: "assistant",
+          content: `Blocked by Safety Gate: ${decision.reason}`,
+          timestampMs: Date.now(),
+          modelUsed: "Safety Gate",
+          toolCalls: [ref],
+        });
+        const audit: ToolCallAuditEntry = {
+          id: toolRefId,
+          timestampMs: Date.now(),
+          turnId,
+          toolName,
+          arguments: args,
+          riskTier: decision.riskTier,
+          verdict: "blocked",
+          summary: decision.reason,
+          durationMs: 0,
+          source,
+        };
+        persistStore({
+          ...storeRef.current,
+          messages: currentMessages,
+          toolLogs: [audit, ...storeRef.current.toolLogs].slice(0, 300),
+        });
+        void appendAssistantAudit(audit);
+        return;
+      }
+
+      if (decision.decision === "confirm") {
+        const ref: ChatToolCallRef = {
+          id: toolRefId,
+          name: toolName,
+          arguments: args,
+          status: "pending_confirm",
+          riskTier: decision.riskTier,
+          summary: decision.reason,
+          durationMs: 0,
+        };
+        currentMessages.push({
+          id: msgId,
+          role: "assistant",
+          content: `Confirm ${toolName} before running.`,
+          timestampMs: Date.now(),
+          modelUsed: "Safety Gate",
+          toolCalls: [ref],
+        });
+        persistStore({ ...storeRef.current, messages: currentMessages });
+        setPendingConfirm({
+          id: toolRefId,
+          turnId,
+          messageId: msgId,
+          toolName,
+          arguments: args,
+          reason: decision.reason,
+          source,
+        });
+        return;
+      }
+
+      setActiveToolLabel(toolName);
+      const t0 = performance.now();
+      const outcome = await executeApprovedTool(
+        toolName,
+        args,
+        buildExecContext()
+      );
+      const elapsed = Math.round(performance.now() - t0);
+      setActiveToolLabel(null);
+
+      const status = outcome.ok ? "executed" : "error";
+      const ref: ChatToolCallRef = {
+        id: toolRefId,
+        name: toolName,
+        arguments: args,
+        status,
+        riskTier: decision.riskTier,
+        summary: outcome.summary,
+        durationMs: elapsed,
+      };
+      currentMessages.push({
+        id: msgId,
+        role: "assistant",
+        content: outcome.summary,
+        timestampMs: Date.now(),
+        modelUsed: source === "replay" ? "Tool Replay" : "Direct Tool",
+        toolCalls: [ref],
+      });
+
+      const audit: ToolCallAuditEntry = {
+        id: toolRefId,
+        timestampMs: Date.now(),
+        turnId,
+        toolName,
+        arguments: args,
+        riskTier: decision.riskTier,
+        verdict: status,
+        summary: outcome.summary,
+        durationMs: elapsed,
+        source,
+      };
+      persistStore({
+        ...storeRef.current,
+        messages: currentMessages,
+        toolLogs: [audit, ...storeRef.current.toolLogs].slice(0, 300),
+      });
+      void appendAssistantAudit(audit);
+      speakIfEnabled(outcome.summary, cfg);
+    },
+    [buildExecContext, persistStore, speakIfEnabled]
+  );
+
+  const sendPrompt = useCallback(
+    async (rawInput: string) => {
+      const text = rawInput.trim();
+      const ss = shellStateRef.current;
+      if (!text || !ss || isBusy) return;
+
+      const turnId = `turn-${Date.now()}`;
+      const cfg = storeRef.current.config;
+      const isOnline = Boolean(runtimeRef.current?.ollamaRunning);
+
+      const directPlan = tryParseDirectToolPlan(text, !isOnline);
+      if (directPlan) {
+        setIsBusy(true);
+        try {
+          await runDirectSingleTool(
+            turnId,
+            directPlan.toolName,
+            directPlan.arguments,
+            "direct",
+            text
+          );
+        } finally {
+          setIsBusy(false);
+        }
+        return;
+      }
+
+      const userMsg: ChatMessageEntry = {
+        id: `msg-u-${Date.now()}`,
+        role: "user",
+        content: text,
+        timestampMs: Date.now(),
+        modelUsed: cfg.mode === "gaming" ? cfg.gamingCpuModel : cfg.activeModel,
+        toolCalls: [],
+      };
+      const baseMessages = [...storeRef.current.messages, userMsg];
+      persistStore({ ...storeRef.current, messages: baseMessages });
+
+      if (!isOnline) {
+        const offlineMsg: ChatMessageEntry = {
+          id: `msg-a-${Date.now()}`,
+          role: "assistant",
+          content:
+            "Ollama isn't running yet. Open Modes -> Start Ollama (pull qwen3.5:2b), or use /cmd like /vitals, /tile grid, /vol 50, /open notepad.",
+          timestampMs: Date.now(),
+          modelUsed: "MilkyWatch Info",
+          toolCalls: [],
+        };
+        persistStore({
+          ...storeRef.current,
+          messages: [...baseMessages, offlineMsg],
+        });
+        return;
+      }
+
+      setIsBusy(true);
+      setStreamingText("");
+
+      try {
+        const history: OllamaHistoryMessage[] = baseMessages
+          .slice(-8)
+          .map((m) => ({
+            role: m.role,
+            content: m.content,
+          }));
+
+        const toolsSchema = buildOllamaToolsPayload();
+        const collectedRefs: ChatToolCallRef[] = [];
+        let finalReply = "";
+        let modelUsed =
+          cfg.mode === "gaming" ? cfg.gamingCpuModel : cfg.activeModel;
+        let haltedForConfirm = false;
+
+        for (let step = 0; step < 3; step++) {
+          setStreamingText("");
+          const sysPrompt = buildSystemContextPrompt(
+            cfg,
+            shellStateRef.current ?? ss,
+            runtimeRef.current
+          );
+          const resp = await assistantOllamaChat(
+            cfg,
+            history,
+            toolsSchema,
+            sysPrompt,
+            turnId
+          );
+          modelUsed = resp.modelUsed;
+          if (resp.assistantContent) {
+            finalReply = resp.assistantContent;
+          }
+
+          if (resp.toolCalls.length === 0) {
+            break;
+          }
+
+          history.push({
+            role: "assistant",
+            content: resp.assistantContent,
+            toolCalls: resp.toolCalls.map((t) => ({
+              type: "function",
+              function: {
+                name: t.name,
+                arguments: t.arguments,
+              },
+            })),
+          });
+
+          for (const proposed of resp.toolCalls) {
+            const args = { ...proposed.arguments };
+            if (proposed.name === "open_app" && typeof args.target === "string") {
+              args.target = canonicalizeOpenAppTarget(
+                args.target,
+                shellStateRef.current ?? ss
+              );
+            }
+
+            const decision = await classifyAssistantTool(
+              proposed.name,
+              args,
+              cfg
+            );
+            const tcId = `tc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+            if (decision.decision === "block") {
+              const ref: ChatToolCallRef = {
+                id: tcId,
+                name: proposed.name,
+                arguments: args,
+                status: "blocked",
+                riskTier: decision.riskTier,
+                summary: decision.reason,
+                durationMs: 0,
+              };
+              collectedRefs.push(ref);
+              recordAudit({
+                id: tcId,
+                timestampMs: Date.now(),
+                turnId,
+                toolName: proposed.name,
+                arguments: args,
+                riskTier: decision.riskTier,
+                verdict: "blocked",
+                summary: decision.reason,
+                durationMs: 0,
+                source: "ollama",
+              });
+              history.push({
+                role: "tool",
+                toolName: proposed.name,
+                content: `BLOCKED: ${decision.reason}`,
+              });
+              continue;
+            }
+
+            if (decision.decision === "confirm") {
+              const msgId = `msg-a-${Date.now()}`;
+              collectedRefs.push({
+                id: tcId,
+                name: proposed.name,
+                arguments: args,
+                status: "pending_confirm",
+                riskTier: decision.riskTier,
+                summary: decision.reason,
+                durationMs: 0,
+              });
+              const assistantMsg: ChatMessageEntry = {
+                id: msgId,
+                role: "assistant",
+                content:
+                  finalReply ||
+                  `Approval needed before executing ${proposed.name}.`,
+                timestampMs: Date.now(),
+                modelUsed,
+                toolCalls: collectedRefs,
+              };
+              persistStore({
+                ...storeRef.current,
+                messages: [...storeRef.current.messages, assistantMsg],
+              });
+              setPendingConfirm({
+                id: tcId,
+                turnId,
+                messageId: msgId,
+                toolName: proposed.name,
+                arguments: args,
+                reason: decision.reason,
+                source: "ollama",
+              });
+              haltedForConfirm = true;
+              break;
+            }
+
+            setActiveToolLabel(proposed.name);
+            const t0 = performance.now();
+            const out = await executeApprovedTool(
+              proposed.name,
+              args,
+              buildExecContext()
+            );
+            const elapsed = Math.round(performance.now() - t0);
+            setActiveToolLabel(null);
+
+            const status = out.ok ? "executed" : "error";
+            collectedRefs.push({
+              id: tcId,
+              name: proposed.name,
+              arguments: args,
+              status,
+              riskTier: decision.riskTier,
+              summary: out.summary,
+              durationMs: elapsed,
+            });
+            recordAudit({
+              id: tcId,
+              timestampMs: Date.now(),
+              turnId,
+              toolName: proposed.name,
+              arguments: args,
+              riskTier: decision.riskTier,
+              verdict: status,
+              summary: out.summary,
+              durationMs: elapsed,
+              source: "ollama",
+            });
+            history.push({
+              role: "tool",
+              toolName: proposed.name,
+              content: out.data
+                ? `${out.summary}\n${JSON.stringify(out.data)}`
+                : out.summary,
+            });
+          }
+
+          if (haltedForConfirm) {
+            return;
+          }
+        }
+
+        const replyText =
+          finalReply.trim() ||
+          collectedRefs.map((r) => r.summary).join(" · ") ||
+          "Done.";
+
+        const assistantMsg: ChatMessageEntry = {
+          id: `msg-a-${Date.now()}`,
+          role: "assistant",
+          content: replyText,
+          timestampMs: Date.now(),
+          modelUsed,
+          toolCalls: collectedRefs,
+        };
+        persistStore({
+          ...storeRef.current,
+          messages: [...storeRef.current.messages, assistantMsg],
+        });
+        speakIfEnabled(replyText, cfg);
+        void refreshStatus(cfg);
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        const hint = errMsg.toLowerCase().includes("not found")
+          ? `${errMsg}. Open Modes -> Pull model to download it.`
+          : errMsg;
+        persistStore({
+          ...storeRef.current,
+          messages: [
+            ...storeRef.current.messages,
+            {
+              id: `msg-a-${Date.now()}`,
+              role: "assistant",
+              content: `LLM Error: ${hint}`,
+              timestampMs: Date.now(),
+              modelUsed: "Ollama Error",
+              toolCalls: [],
+            },
+          ],
+        });
+      } finally {
+        setIsBusy(false);
+        setStreamingText("");
+        setActiveToolLabel(null);
+      }
+    },
+    [
+      buildExecContext,
+      isBusy,
+      persistStore,
+      recordAudit,
+      refreshStatus,
+      runDirectSingleTool,
+      speakIfEnabled,
+    ]
+  );
+
+  const resolveConfirm = useCallback(
+    async (allowed: boolean) => {
+      const pending = pendingConfirm;
+      if (!pending) return;
+      setPendingConfirm(null);
+
+      let status: "confirmed" | "denied" | "error" = allowed
+        ? "confirmed"
+        : "denied";
+      let summary = allowed ? "Executed" : "Denied by user";
+      let durationMs = 0;
+
+      if (allowed) {
+        setIsBusy(true);
+        setActiveToolLabel(pending.toolName);
+        const t0 = performance.now();
+        try {
+          const out = await executeApprovedTool(
+            pending.toolName,
+            pending.arguments,
+            buildExecContext()
+          );
+          durationMs = Math.round(performance.now() - t0);
+          status = out.ok ? "confirmed" : "error";
+          summary = out.summary;
+        } finally {
+          setIsBusy(false);
+          setActiveToolLabel(null);
+        }
+      }
+
+      const nextMessages = storeRef.current.messages.map((m) => {
+        if (m.id !== pending.messageId) return m;
+        return {
+          ...m,
+          content: allowed ? summary : `Denied: ${pending.toolName}`,
+          toolCalls: m.toolCalls.map((tc) =>
+            tc.id === pending.id
+              ? { ...tc, status, summary, durationMs }
+              : tc
+          ),
+        };
+      });
+
+      const audit: ToolCallAuditEntry = {
+        id: pending.id,
+        timestampMs: Date.now(),
+        turnId: pending.turnId,
+        toolName: pending.toolName,
+        arguments: pending.arguments,
+        riskTier: "confirm_required",
+        verdict: status,
+        summary,
+        durationMs,
+        source: pending.source,
+      };
+      persistStore({
+        ...storeRef.current,
+        messages: nextMessages,
+        toolLogs: [audit, ...storeRef.current.toolLogs].slice(0, 300),
+      });
+      void appendAssistantAudit(audit);
+      if (allowed) {
+        speakIfEnabled(summary, storeRef.current.config);
+      }
+    },
+    [buildExecContext, pendingConfirm, persistStore, speakIfEnabled]
+  );
+
+  const replayTool = useCallback(
+    async (entry: ToolCallAuditEntry) => {
+      if (isBusy) return;
+      setIsBusy(true);
+      try {
+        await runDirectSingleTool(
+          `replay-${Date.now()}`,
+          entry.toolName,
+          entry.arguments,
+          "replay"
+        );
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [isBusy, runDirectSingleTool]
+  );
+
+  const handleStartOllama = useCallback(async () => {
+    setPullProgressLabel("Starting Ollama...");
+    try {
+      await startOllamaService(storeRef.current.config.ollamaBaseUrl);
+      setPullProgressLabel("Ollama online");
+    } catch (err) {
+      setPullProgressLabel(err instanceof Error ? err.message : String(err));
+    }
+    await refreshStatus();
+  }, [refreshStatus]);
+
+  const handleUnloadVram = useCallback(async () => {
+    await unloadOllamaModels(storeRef.current.config);
+    setPullProgressLabel("GPU VRAM unloaded (0 GB)");
+    await refreshStatus();
+  }, [refreshStatus]);
+
+  const handlePullModel = useCallback(
+    async (model: string) => {
+      setPullProgressLabel(`Pulling ${model}...`);
+      try {
+        await startOllamaService(storeRef.current.config.ollamaBaseUrl).catch(
+          () => {}
+        );
+        await pullOllamaModel(storeRef.current.config.ollamaBaseUrl, model);
+        setPullProgressLabel(`${model} ready`);
+      } catch (err) {
+        setPullProgressLabel(
+          `Pull failed: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+      await refreshStatus();
+    },
+    [refreshStatus]
+  );
+
+  const handleClearHistory = useCallback(async () => {
+    const next = await clearAssistantHistory();
+    storeRef.current = next;
+    setStore(next);
+  }, []);
+
+  const handleExportTraining = useCallback(async (): Promise<TrainingExportResult> => {
+    return await exportAssistantTraining();
+  }, []);
+
+  return {
+    config: store.config,
+    messages: store.messages,
+    toolLogs: store.toolLogs,
+    runtimeStatus,
+    pendingConfirm,
+    isBusy,
+    streamingText,
+    activeToolLabel,
+    pullProgressLabel,
+    sendPrompt,
+    resolveConfirm,
+    replayTool,
+    setMode,
+    updateConfig,
+    toggleToolConfirm,
+    refreshStatus,
+    startOllama: handleStartOllama,
+    unloadVram: handleUnloadVram,
+    pullModel: handlePullModel,
+    clearHistory: handleClearHistory,
+    exportTraining: handleExportTraining,
+  };
+}
