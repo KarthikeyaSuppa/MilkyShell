@@ -584,6 +584,7 @@ function classifyFallbackBrowser(
       "list_web_shortcuts",
       "list_background_processes",
       "list_installed_apps",
+      "list_pinned_dock_apps",
     ].includes(toolName)
   ) {
     return {
@@ -601,6 +602,7 @@ function classifyFallbackBrowser(
       "toggle_bluetooth",
       "delete_sticky_note",
       "delete_calendar_reminder",
+      "unpin_app_from_bottom_dock",
     ].includes(toolName)
   ) {
     return {
@@ -609,7 +611,7 @@ function classifyFallbackBrowser(
       reason: `Action '${toolName}' changes system/data state destructively`,
     };
   }
-  if (toolName === "open_app") {
+  if (toolName === "open_app" || toolName === "pin_app_to_bottom_dock") {
     const tgt = String(args.target ?? "").trim().toLowerCase();
     const stem = tgt.split(/[\\/]/).pop() ?? tgt;
     const isHttp = tgt.startsWith("https://") || tgt.startsWith("http://");

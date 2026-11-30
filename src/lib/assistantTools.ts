@@ -14,6 +14,7 @@ import {
 import { getDesktopSafeBounds } from "./autoArrange";
 import {
   closeWindowByHwnd,
+  extractExeIcon,
   focusWindowStrict,
   getHardwareVitals,
   getSystemStatus,
@@ -104,6 +105,14 @@ export const ASSISTANT_TOOL_CATALOG: AssistantToolDefinition[] = [
       },
     },
   },
+  {
+    name: "list_pinned_dock_apps",
+    label: "Bottom Dock Apps",
+    category: "Info & Vitals",
+    defaultRiskTier: "safe_read",
+    description: "List all applications currently pinned on MilkyShell Bottom Dock.",
+    parameters: { type: "object", properties: {} },
+  },
 
   // --- Desktop OS Control (Tier 1 & Tier 2) ---
   {
@@ -123,6 +132,44 @@ export const ASSISTANT_TOOL_CATALOG: AssistantToolDefinition[] = [
         },
       },
       required: ["target"],
+    },
+  },
+  {
+    name: "pin_app_to_bottom_dock",
+    label: "Pin App to Bottom Dock",
+    category: "MilkyShell UI",
+    defaultRiskTier: "safe_action",
+    description:
+      "Pin an application to MilkyShell's Bottom Dock (auto-extracting its icon) and optionally open it right away.",
+    parameters: {
+      type: "object",
+      properties: {
+        target: {
+          type: "string",
+          description: "App name or executable (e.g. Calculator, mspaint.exe, Spotify)",
+        },
+        name: { type: "string", description: "Optional display label for dock" },
+        openNow: {
+          type: "boolean",
+          description: "If true, also launch the app immediately after pinning",
+        },
+      },
+      required: ["target"],
+    },
+  },
+  {
+    name: "unpin_app_from_bottom_dock",
+    label: "Unpin App from Dock",
+    category: "MilkyShell UI",
+    defaultRiskTier: "confirm_required",
+    description:
+      "Remove a pinned application from MilkyShell's Bottom Dock (requires confirmation).",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "App name or target substring" },
+      },
+      required: ["query"],
     },
   },
   {
@@ -737,12 +784,129 @@ export async function executeApprovedTool(
       };
     }
 
+    case "list_pinned_dock_apps": {
+      const pinned = ctx.shellState.pinnedApps;
+      return {
+        ok: true,
+        summary:
+          pinned.length === 0
+            ? "Bottom Dock has no pinned apps"
+            : `${pinned.length} pinned: ${pinned.map((p) => p.name).join(", ")}`,
+        data: pinned.map((p) => ({ id: p.id, name: p.name, target: p.target })),
+      };
+    }
+
     case "open_app": {
       const raw = String(args.target ?? "").trim();
       if (!raw) return { ok: false, summary: "Missing target app or URL" };
-      const target = canonicalizeOpenAppTarget(raw, ctx.shellState);
+      let target = canonicalizeOpenAppTarget(raw, ctx.shellState);
+      if (target === raw && !raw.includes(".") && !raw.includes(":")) {
+        const installed = await listInstalledApps();
+        const found = installed.find((a) =>
+          a.name.toLowerCase().includes(raw.toLowerCase())
+        );
+        if (found) target = found.target;
+      }
       await launchTarget(target);
       return { ok: true, summary: `Launched ${target}` };
+    }
+
+    case "pin_app_to_bottom_dock": {
+      const raw = String(args.target ?? "").trim();
+      if (!raw) return { ok: false, summary: "Missing app target or name" };
+      const openNow = Boolean(args.openNow ?? false);
+      const canonical = canonicalizeOpenAppTarget(raw, ctx.shellState);
+      const qLower = raw.toLowerCase();
+
+      const installed = await listInstalledApps();
+      const installedHit = installed.find(
+        (a) =>
+          a.target.toLowerCase() === canonical.toLowerCase() ||
+          a.name.toLowerCase() === qLower ||
+          a.name.toLowerCase().includes(qLower)
+      );
+
+      const resolvedTarget = installedHit?.target ?? canonical;
+      const baseStem =
+        resolvedTarget
+          .split(/[\\/]/)
+          .pop()
+          ?.replace(/\.(exe|lnk)$/i, "") || raw;
+      const displayName =
+        (typeof args.name === "string" && args.name.trim()) ||
+        installedHit?.name ||
+        baseStem.charAt(0).toUpperCase() + baseStem.slice(1);
+
+      const iconDataUrl =
+        installedHit?.iconDataUrl ??
+        (await extractExeIcon(resolvedTarget).catch(() => null));
+
+      const normTarget = resolvedTarget.toLowerCase();
+      const alreadyPinned = ctx.shellState.pinnedApps.find(
+        (p) =>
+          p.target.toLowerCase() === normTarget ||
+          p.name.toLowerCase() === displayName.toLowerCase()
+      );
+
+      if (!alreadyPinned) {
+        const fallbackIcon = resolvedTarget.toLowerCase().includes("calc")
+          ? "calculator"
+          : resolvedTarget.toLowerCase().includes("paint")
+            ? "palette"
+            : resolvedTarget.toLowerCase().includes("notepad")
+              ? "notepad"
+              : resolvedTarget.toLowerCase().includes("wt") ||
+                  resolvedTarget.toLowerCase().includes("cmd")
+                ? "terminal"
+                : resolvedTarget.toLowerCase().includes("edge") ||
+                    resolvedTarget.toLowerCase().includes("chrome")
+                  ? "browser"
+                  : "app";
+
+        ctx.mutateShellState((prev) => ({
+          ...prev,
+          pinnedApps: [
+            ...prev.pinnedApps,
+            {
+              id: `pin-ai-${Date.now()}`,
+              name: displayName,
+              target: resolvedTarget,
+              iconDataUrl,
+              fallbackIcon,
+            },
+          ],
+        }));
+      }
+
+      if (openNow) {
+        await launchTarget(resolvedTarget);
+      }
+
+      const verb = alreadyPinned
+        ? `Already pinned '${alreadyPinned.name}'`
+        : `Pinned '${displayName}' to Bottom Dock`;
+      return {
+        ok: true,
+        summary: openNow ? `${verb} & opened` : verb,
+      };
+    }
+
+    case "unpin_app_from_bottom_dock": {
+      const q = String(args.query ?? "").trim().toLowerCase();
+      if (!q) return { ok: false, summary: "Need pinned app name or target" };
+      const hit = ctx.shellState.pinnedApps.find(
+        (p) =>
+          p.name.toLowerCase().includes(q) ||
+          p.target.toLowerCase().includes(q)
+      );
+      if (!hit) {
+        return { ok: false, summary: `No Bottom Dock pin matched '${q}'` };
+      }
+      ctx.mutateShellState((prev) => ({
+        ...prev,
+        pinnedApps: prev.pinnedApps.filter((p) => p.id !== hit.id),
+      }));
+      return { ok: true, summary: `Unpinned '${hit.name}' from Bottom Dock` };
     }
 
     case "focus_window": {
@@ -1327,12 +1491,61 @@ export function tryParseDirectToolPlan(
         arguments: { query: argStr },
       };
     }
+    if (lc === "dock") {
+      return { toolName: "list_pinned_dock_apps", arguments: {} };
+    }
+    if (lc === "pin" && argStr) {
+      return {
+        toolName: "pin_app_to_bottom_dock",
+        arguments: { target: argStr, openNow: false },
+      };
+    }
+    if (lc === "openpin" && argStr) {
+      return {
+        toolName: "pin_app_to_bottom_dock",
+        arguments: { target: argStr, openNow: true },
+      };
+    }
+    if (lc === "unpin" && argStr) {
+      return {
+        toolName: "unpin_app_from_bottom_dock",
+        arguments: { query: argStr },
+      };
+    }
     if (lc === "power" && argStr) {
       return { toolName: "power_action", arguments: { action: argStr } };
     }
   }
 
   if (!allowNaturalFallback) return null;
+
+  const openPinMatch = input.match(
+    /^(?:open|launch|start)\s+(?:and\s+)?pin\s+(.+?)(?:\s+to\s+(?:the\s+)?(?:bottom\s+)?dock)?$/i
+  );
+  if (openPinMatch) {
+    return {
+      toolName: "pin_app_to_bottom_dock",
+      arguments: { target: openPinMatch[1].trim(), openNow: true },
+    };
+  }
+  const pinDockMatch = input.match(
+    /^pin\s+(.+?)(?:\s+to\s+(?:the\s+)?(?:bottom\s+)?dock)?$/i
+  );
+  if (pinDockMatch) {
+    return {
+      toolName: "pin_app_to_bottom_dock",
+      arguments: { target: pinDockMatch[1].trim(), openNow: false },
+    };
+  }
+  const unpinDockMatch = input.match(
+    /^(?:unpin|remove)\s+(.+?)\s+from\s+(?:the\s+)?(?:bottom\s+)?dock$/i
+  );
+  if (unpinDockMatch) {
+    return {
+      toolName: "unpin_app_from_bottom_dock",
+      arguments: { query: unpinDockMatch[1].trim() },
+    };
+  }
 
   const delNoteMatch = input.match(/^(?:delete|remove)\s+note\s+(.+)$/i);
   if (delNoteMatch) {
