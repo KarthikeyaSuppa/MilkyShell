@@ -60,6 +60,7 @@ export type WidgetKey =
   | "left-dock"
   | "top-modular"
   | "web-shortcuts"
+  | "assistant"
   | "sticky-notes"
   | "calendar"
   | "bottom-right"
@@ -167,4 +168,142 @@ export interface WallpaperPreset {
   accentPrimary: string;
   accentGlow: string;
   background: string;
+}
+
+export type AssistantMode = "active" | "gaming" | "idle";
+export type AssistantSafetyMode = "allowlist" | "strict";
+export type ToolRiskTier = "safe_read" | "safe_action" | "confirm_required";
+export type ToolCallStatus =
+  | "executed"
+  | "pending_confirm"
+  | "confirmed"
+  | "denied"
+  | "blocked"
+  | "error";
+
+export interface AssistantConfig {
+  mode: AssistantMode;
+  activeModel: string;
+  gamingCpuModel: string;
+  ollamaBaseUrl: string;
+  voiceSidecarUrl: string;
+  thinkEnabled: boolean;
+  speakReplies: boolean;
+  wakeWord: string;
+  wakeEnabled: boolean;
+  safetyMode: AssistantSafetyMode;
+  allowlistedApps: string[];
+  confirmOverrides: Record<string, boolean>;
+  customSystemPrompt: string;
+}
+
+export interface ChatToolCallRef {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  status: ToolCallStatus;
+  riskTier: ToolRiskTier;
+  summary: string;
+  durationMs: number;
+}
+
+export interface ChatMessageEntry {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  timestampMs: number;
+  modelUsed: string;
+  toolCalls: ChatToolCallRef[];
+}
+
+export interface ToolCallAuditEntry {
+  id: string;
+  timestampMs: number;
+  turnId: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+  riskTier: ToolRiskTier;
+  verdict: ToolCallStatus;
+  summary: string;
+  durationMs: number;
+  source: "ollama" | "direct" | "replay";
+}
+
+export interface AssistantStore {
+  config: AssistantConfig;
+  messages: ChatMessageEntry[];
+  toolLogs: ToolCallAuditEntry[];
+}
+
+export interface HardwareVitals {
+  ramTotalMb: number;
+  ramUsedMb: number;
+  ramFreeMb: number;
+  gpuName: string;
+  vramTotalMb: number;
+  vramUsedMb: number;
+  vramFreeMb: number;
+  gpuUtilPct: number;
+  uptimeMins: number;
+}
+
+export interface OllamaModelInfo {
+  name: string;
+  sizeMb: number;
+  parameterSize: string;
+  quantization: string;
+  isLoaded: boolean;
+  vramMb: number;
+}
+
+export interface AssistantRuntimeStatus {
+  ollamaInstalled: boolean;
+  ollamaRunning: boolean;
+  sidecarRunning: boolean;
+  loadedModels: string[];
+  installedModels: OllamaModelInfo[];
+  hardware: HardwareVitals;
+  lastError: string | null;
+}
+
+export interface SafetyGateDecision {
+  riskTier: ToolRiskTier;
+  decision: "allow" | "confirm" | "block";
+  reason: string;
+}
+
+export interface OllamaHistoryMessage {
+  role: "user" | "assistant" | "tool";
+  content: string;
+  toolCalls?: unknown[];
+  toolName?: string;
+}
+
+export interface ProposedToolCall {
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface OllamaTurnResponse {
+  assistantContent: string;
+  thinkingContent: string;
+  toolCalls: ProposedToolCall[];
+  modelUsed: string;
+  durationMs: number;
+  doneReason: string;
+}
+
+export interface PendingToolConfirmation {
+  id: string;
+  turnId: string;
+  messageId: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+  reason: string;
+  source: "ollama" | "direct" | "replay";
+}
+
+export interface TrainingExportResult {
+  path: string;
+  recordCount: number;
 }
