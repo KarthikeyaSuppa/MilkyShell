@@ -191,10 +191,75 @@ export interface AssistantConfig {
   speakReplies: boolean;
   wakeWord: string;
   wakeEnabled: boolean;
+  audioInputDeviceId: string;
+  micGain: number;
+  autoCheckUpdates: boolean;
   safetyMode: AssistantSafetyMode;
   allowlistedApps: string[];
   confirmOverrides: Record<string, boolean>;
   customSystemPrompt: string;
+}
+
+export interface AudioInputDeviceInfo {
+  id: string;
+  name: string;
+  kind: "bluetooth" | "headset" | "usb" | "driver" | "mic";
+  isDefaultConsole: boolean;
+  isDefaultCommunications: boolean;
+  isRecommended: boolean;
+}
+
+export interface VoiceTelemetryEvent {
+  state: "idle" | "listening" | "speech" | "armed" | "transcribing" | "ptt" | "error";
+  rms: number;
+  peak: number;
+  deviceId: string;
+  deviceName: string;
+  deviceKind: string;
+  engine: string;
+  errorMessage: string | null;
+}
+
+export interface VoiceTranscriptEvent {
+  kind: "command" | "armed";
+  text: string;
+  rawText: string;
+  wakeMatched: boolean;
+  deviceName: string;
+  engine: string;
+  confidence: number;
+}
+
+export interface LocalDateTimeInfo {
+  year: number;
+  month: number;
+  day: number;
+  weekdayIndex: number;
+  hour24: number;
+  minute: number;
+  second: number;
+  dateIso: string;
+  weekdayShort: string;
+  weekdayLong: string;
+  monthShort: string;
+  monthLong: string;
+  time12: string;
+  time24: string;
+  displaySummary: string;
+  spokenSummary: string;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseName: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  downloadUrl: string | null;
+  assetName: string | null;
+  assetSizeBytes: number;
+  error: string | null;
 }
 
 export interface ChatToolCallRef {

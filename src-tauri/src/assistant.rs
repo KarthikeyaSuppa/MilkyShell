@@ -29,6 +29,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_audio_input_id() -> String {
+    "auto".to_string()
+}
+
+fn default_mic_gain() -> f32 {
+    1.5
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantConfig {
@@ -43,6 +51,12 @@ pub struct AssistantConfig {
     pub wake_word: String,
     #[serde(default = "default_true")]
     pub wake_enabled: bool,
+    #[serde(default = "default_audio_input_id")]
+    pub audio_input_device_id: String,
+    #[serde(default = "default_mic_gain")]
+    pub mic_gain: f32,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
     pub safety_mode: String, // "allowlist" | "strict"
     pub allowlisted_apps: Vec<String>,
     #[serde(default)]
@@ -62,6 +76,9 @@ impl Default for AssistantConfig {
             speak_replies: false,
             wake_word: default_wake_word(),
             wake_enabled: true,
+            audio_input_device_id: default_audio_input_id(),
+            mic_gain: default_mic_gain(),
+            auto_check_updates: true,
             safety_mode: "allowlist".to_string(),
             allowlisted_apps: vec![
                 "explorer.exe".to_string(),
@@ -368,7 +385,8 @@ pub fn classify_tool_call(
         | "list_reminders"
         | "list_web_shortcuts"
         | "list_background_processes"
-        | "list_installed_apps" => SafetyGateDecision {
+        | "list_installed_apps"
+        | "list_pinned_dock_apps" => SafetyGateDecision {
             risk_tier: "safe_read".to_string(),
             decision: "allow".to_string(),
             reason: "Read-only inspection tool".to_string(),
@@ -380,13 +398,14 @@ pub fn classify_tool_call(
         | "toggle_wifi"
         | "toggle_bluetooth"
         | "delete_sticky_note"
-        | "delete_calendar_reminder" => SafetyGateDecision {
+        | "delete_calendar_reminder"
+        | "unpin_app_from_bottom_dock" => SafetyGateDecision {
             risk_tier: "confirm_required".to_string(),
             decision: "confirm".to_string(),
             reason: format!("Action '{tool_name}' changes system/data state destructively"),
         },
 
-        "open_app" => {
+        "open_app" | "pin_app_to_bottom_dock" => {
             let target = args
                 .get("target")
                 .and_then(|v| v.as_str())
@@ -1359,11 +1378,32 @@ mod tests {
             "toggle_bluetooth",
             "delete_sticky_note",
             "delete_calendar_reminder",
+            "unpin_app_from_bottom_dock",
         ] {
             let decision = classify_tool_call(risky, &serde_json::json!({}), &cfg);
             assert_eq!(decision.risk_tier, "confirm_required");
             assert_eq!(decision.decision, "confirm");
         }
+    }
+
+    #[test]
+    fn safety_gate_checks_dock_pinning_allowlist() {
+        let cfg = AssistantConfig::default();
+        let allowed_pin = classify_tool_call(
+            "pin_app_to_bottom_dock",
+            &serde_json::json!({ "target": "calc.exe", "openNow": true }),
+            &cfg,
+        );
+        assert_eq!(allowed_pin.decision, "allow");
+        assert_eq!(allowed_pin.risk_tier, "safe_action");
+
+        let unknown_pin = classify_tool_call(
+            "pin_app_to_bottom_dock",
+            &serde_json::json!({ "target": "C:\\Tools\\custom_app.exe", "openNow": false }),
+            &cfg,
+        );
+        assert_eq!(unknown_pin.decision, "confirm");
+        assert_eq!(unknown_pin.risk_tier, "confirm_required");
     }
 
     #[test]

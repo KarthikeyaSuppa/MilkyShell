@@ -3,9 +3,11 @@ import {
   AssistantConfig,
   AssistantRuntimeStatus,
   AssistantStore,
+  AudioInputDeviceInfo,
   BackgroundProcessInfo,
   HardwareVitals,
   InstalledAppInfo,
+  LocalDateTimeInfo,
   MediaSessionInfo,
   OllamaHistoryMessage,
   OllamaTurnResponse,
@@ -19,7 +21,15 @@ import {
   TileLayout,
   ToolCallAuditEntry,
   TrainingExportResult,
+  UpdateCheckResult,
 } from "../types/shell";
+
+export function formatLocalIsoDateFromDate(d: Date = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
 
 export const DEFAULT_SHELL_STATE: ShellState = {
   wallpaperMode: "preset",
@@ -28,7 +38,7 @@ export const DEFAULT_SHELL_STATE: ShellState = {
   reminders: [
     {
       id: "rem-1",
-      dateIso: new Date().toISOString().slice(0, 10),
+      dateIso: formatLocalIsoDateFromDate(),
       time: "20:30",
       title: "Customize docks & shortcuts",
     },
@@ -469,6 +479,9 @@ export const DEFAULT_ASSISTANT_CONFIG: AssistantConfig = {
   speakReplies: false,
   wakeWord: "Wake up Milky",
   wakeEnabled: true,
+  audioInputDeviceId: "auto",
+  micGain: 1.5,
+  autoCheckUpdates: true,
   safetyMode: "allowlist",
   allowlistedApps: [
     "explorer.exe",
@@ -584,6 +597,7 @@ function classifyFallbackBrowser(
       "list_web_shortcuts",
       "list_background_processes",
       "list_installed_apps",
+      "list_pinned_dock_apps",
     ].includes(toolName)
   ) {
     return {
@@ -601,6 +615,7 @@ function classifyFallbackBrowser(
       "toggle_bluetooth",
       "delete_sticky_note",
       "delete_calendar_reminder",
+      "unpin_app_from_bottom_dock",
     ].includes(toolName)
   ) {
     return {
@@ -609,7 +624,7 @@ function classifyFallbackBrowser(
       reason: `Action '${toolName}' changes system/data state destructively`,
     };
   }
-  if (toolName === "open_app") {
+  if (toolName === "open_app" || toolName === "pin_app_to_bottom_dock") {
     const tgt = String(args.target ?? "").trim().toLowerCase();
     const stem = tgt.split(/[\\/]/).pop() ?? tgt;
     const isHttp = tgt.startsWith("https://") || tgt.startsWith("http://");
@@ -752,4 +767,131 @@ export async function exportAssistantTraining(): Promise<TrainingExportResult> {
     return { path: "training_data.jsonl", recordCount: 0 };
   }
   return await invoke<TrainingExportResult>("export_assistant_training_cmd");
+}
+
+function buildBrowserLocalDateTime(): LocalDateTimeInfo {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = now.getMonth() + 1;
+  const day = now.getDate();
+  const weekdayIndex = now.getDay();
+  const hour24 = now.getHours();
+  const minute = now.getMinutes();
+  const second = now.getSeconds();
+  const weekdayShort = now.toLocaleDateString("en-US", { weekday: "short" });
+  const weekdayLong = now.toLocaleDateString("en-US", { weekday: "long" });
+  const monthShort = now.toLocaleDateString("en-US", { month: "short" });
+  const monthLong = now.toLocaleDateString("en-US", { month: "long" });
+  const amPm = hour24 >= 12 ? "PM" : "AM";
+  const h12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  const p2 = (n: number) => String(n).padStart(2, "0");
+  const time12 = `${p2(h12)}:${p2(minute)}:${p2(second)} ${amPm}`;
+  const time24 = `${p2(hour24)}:${p2(minute)}:${p2(second)}`;
+  const dateIso = formatLocalIsoDateFromDate(now);
+  return {
+    year,
+    month,
+    day,
+    weekdayIndex,
+    hour24,
+    minute,
+    second,
+    dateIso,
+    weekdayShort,
+    weekdayLong,
+    monthShort,
+    monthLong,
+    time12,
+    time24,
+    displaySummary: `${weekdayShort}, ${monthShort} ${day}, ${year} · ${time12}`,
+    spokenSummary: `${weekdayLong}, ${monthLong} ${day}, ${year} at ${h12}:${p2(minute)} ${amPm}`,
+  };
+}
+
+export async function getLocalDateTime(): Promise<LocalDateTimeInfo> {
+  if (!isTauriRuntime()) {
+    return buildBrowserLocalDateTime();
+  }
+  return await invoke<LocalDateTimeInfo>("get_local_datetime");
+}
+
+export async function listAudioInputs(): Promise<AudioInputDeviceInfo[]> {
+  if (!isTauriRuntime()) {
+    return [
+      {
+        id: "preview-bt",
+        name: "Headset (Bluetooth Hands-Free AG Audio)",
+        kind: "bluetooth",
+        isDefaultConsole: false,
+        isDefaultCommunications: true,
+        isRecommended: true,
+      },
+      {
+        id: "preview-realtek",
+        name: "Microphone Array (Realtek(R) Audio)",
+        kind: "driver",
+        isDefaultConsole: true,
+        isDefaultCommunications: false,
+        isRecommended: false,
+      },
+    ];
+  }
+  return await invoke<AudioInputDeviceInfo[]>("list_audio_inputs_cmd");
+}
+
+export async function configureVoiceListener(cfg: AssistantConfig): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("configure_voice_listener_cmd", {
+    config: {
+      wakeWord: cfg.wakeWord,
+      wakeEnabled: cfg.wakeEnabled,
+      audioInputDeviceId: cfg.audioInputDeviceId || "auto",
+      micGain: cfg.micGain ?? 1.5,
+      voiceSidecarUrl: cfg.voiceSidecarUrl,
+    },
+  });
+}
+
+export async function setVoicePtt(active: boolean): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("set_voice_ptt_cmd", { active });
+}
+
+export async function setVoiceTtsSpeaking(speaking: boolean): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("set_voice_tts_speaking_cmd", { speaking });
+}
+
+export async function getAppVersion(): Promise<string> {
+  if (!isTauriRuntime()) return "2.1.0";
+  return await invoke<string>("get_app_version_cmd");
+}
+
+export async function checkForAppUpdate(): Promise<UpdateCheckResult> {
+  if (!isTauriRuntime()) {
+    return {
+      currentVersion: "2.1.0",
+      latestVersion: "2.1.0",
+      updateAvailable: false,
+      releaseName: "MilkyShell v2.1.0",
+      releaseNotes: "Preview mode up to date.",
+      releaseUrl: "https://github.com/KarthikeyaSuppa/MilkyShell/releases",
+      downloadUrl: null,
+      assetName: null,
+      assetSizeBytes: 0,
+      error: null,
+    };
+  }
+  return await invoke<UpdateCheckResult>("check_for_app_update_cmd");
+}
+
+export async function downloadAndInstallUpdate(
+  downloadUrl: string,
+  assetName: string
+): Promise<string> {
+  if (!isTauriRuntime()) return "Preview mode";
+  return await invoke<string>("download_and_install_update_cmd", {
+    downloadUrl,
+    assetName,
+  });
 }

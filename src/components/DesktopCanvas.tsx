@@ -1,4 +1,4 @@
-import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChangeEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -13,7 +13,9 @@ import {
   X,
 } from "lucide-react";
 import { AppGlyph } from "./AppGlyph";
-import { AssistantExpandedModal } from "./AssistantExpandedModal";
+const AssistantExpandedModal = lazy(() =>
+  import("./AssistantExpandedModal").then((m) => ({ default: m.AssistantExpandedModal }))
+);
 import { AssistantWatchWidget } from "./AssistantWatchWidget";
 import { BootCurtain } from "./BootCurtain";
 import { FloatingStickyNote } from "./FloatingStickyNote";
@@ -1104,6 +1106,9 @@ export function DesktopCanvas() {
             streamingText={assistant.streamingText}
             activeToolLabel={assistant.activeToolLabel}
             pullProgressLabel={assistant.pullProgressLabel}
+            audioDevices={assistant.audioDevices}
+            voiceTelemetry={assistant.voiceTelemetry}
+            pttActive={assistant.pttActive}
             bgOpacity={resolveWidgetBgOpacity(shellState, "assistant")}
             isSelectedForTransparency={selectedWidget === "assistant"}
             onSelectForTransparency={() => handleSelectWidget("assistant")}
@@ -1114,6 +1119,8 @@ export function DesktopCanvas() {
             onUpdateConfig={assistant.updateConfig}
             onToggleToolConfirm={assistant.toggleToolConfirm}
             onRefreshStatus={assistant.refreshStatus}
+            onRefreshAudioDevices={assistant.refreshAudioDevices}
+            onTogglePtt={assistant.togglePushToTalk}
             onStartOllama={assistant.startOllama}
             onUnloadVram={assistant.unloadVram}
             onPullModel={assistant.pullModel}
@@ -1181,28 +1188,38 @@ export function DesktopCanvas() {
         ))}
       </AnimatePresence>
 
-      {/* Expanded AI Watch Cockpit Modal */}
-      <AnimatePresence>
-        {assistantModalTab && (
-          <AssistantExpandedModal
-            initialTab={assistantModalTab}
-            config={assistant.config}
-            messages={assistant.messages}
-            toolLogs={assistant.toolLogs}
-            runtimeStatus={assistant.runtimeStatus}
-            pullProgressLabel={assistant.pullProgressLabel}
-            onClose={() => setAssistantModalTab(null)}
-            onUpdateConfig={assistant.updateConfig}
-            onSetMode={assistant.setMode}
-            onRefreshStatus={assistant.refreshStatus}
-            onStartOllama={assistant.startOllama}
-            onUnloadVram={assistant.unloadVram}
-            onPullModel={assistant.pullModel}
-            onClearHistory={assistant.clearHistory}
-            onExportTraining={assistant.exportTraining}
-          />
-        )}
-      </AnimatePresence>
+      {/* Expanded AI Watch Cockpit Modal — lazy-loaded to keep main chunk lean */}
+      <Suspense fallback={null}>
+        <AnimatePresence>
+          {assistantModalTab && (
+            <AssistantExpandedModal
+              initialTab={assistantModalTab}
+              config={assistant.config}
+              messages={assistant.messages}
+              toolLogs={assistant.toolLogs}
+              runtimeStatus={assistant.runtimeStatus}
+              pullProgressLabel={assistant.pullProgressLabel}
+              audioDevices={assistant.audioDevices}
+              voiceTelemetry={assistant.voiceTelemetry}
+              appVersion={assistant.appVersion}
+              updateInfo={assistant.updateInfo}
+              updateStatusMsg={assistant.updateStatusMsg}
+              onClose={() => setAssistantModalTab(null)}
+              onUpdateConfig={assistant.updateConfig}
+              onSetMode={assistant.setMode}
+              onRefreshStatus={assistant.refreshStatus}
+              onRefreshAudioDevices={assistant.refreshAudioDevices}
+              onCheckUpdates={assistant.checkUpdates}
+              onInstallUpdate={assistant.installLatestUpdate}
+              onStartOllama={assistant.startOllama}
+              onUnloadVram={assistant.unloadVram}
+              onPullModel={assistant.pullModel}
+              onClearHistory={assistant.clearHistory}
+              onExportTraining={assistant.exportTraining}
+            />
+          )}
+        </AnimatePresence>
+      </Suspense>
 
       {/* Glossy '+' Modal for Apps (.exe/.lnk + Icons) & HTTP Shortcuts */}
       <GlossyAddModal

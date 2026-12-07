@@ -18,9 +18,12 @@ import {
   AssistantConfig,
   AssistantMode,
   AssistantRuntimeStatus,
+  AudioInputDeviceInfo,
   ChatMessageEntry,
   ToolCallAuditEntry,
   TrainingExportResult,
+  UpdateCheckResult,
+  VoiceTelemetryEvent,
 } from "../types/shell";
 
 const SPRING_SPEC = { type: "spring" as const, stiffness: 380, damping: 28 };
@@ -41,7 +44,7 @@ const PHASES_PLAN = [
   {
     phase: "Phase 3",
     title: "Hands (Desktop + UI Tools)",
-    detail: "27 Rust Win32 + MilkyShell React tool handlers",
+    detail: "Win32 local time + 34 OS & MilkyShell UI tool handlers",
     status: "Integrated",
   },
   {
@@ -52,20 +55,20 @@ const PHASES_PLAN = [
   },
   {
     phase: "Phase 5",
-    title: "Ears (STT)",
-    detail: "Web Speech mic + assistant-sidecar faster-whisper int8",
-    status: "Scaffolded",
+    title: "Ears (Native WASAPI + STT)",
+    detail: "Auto Bluetooth/Earphone/Driver WASAPI + SAPI & Whisper Sidecar",
+    status: "Integrated",
   },
   {
     phase: "Phase 6",
     title: "Voice (TTS)",
-    detail: "Windows speech fallback + piper-tts sidecar endpoint",
-    status: "Scaffolded",
+    detail: "Windows speech output + anti-echo gating & piper-tts bridge",
+    status: "Integrated",
   },
   {
     phase: "Phase 7",
-    title: "Hands-Free & Modes",
-    detail: "Active / Gaming (0 GB VRAM) / Idle + openWakeWord bridge",
+    title: "Hands-Free Wake & Modes",
+    detail: "Continuous Wake up Milky/Daddy VAD listener + Gaming 0G VRAM",
     status: "Integrated",
   },
   {
@@ -83,10 +86,18 @@ interface AssistantExpandedModalProps {
   toolLogs: ToolCallAuditEntry[];
   runtimeStatus: AssistantRuntimeStatus | null;
   pullProgressLabel: string | null;
+  audioDevices: AudioInputDeviceInfo[];
+  voiceTelemetry: VoiceTelemetryEvent;
+  appVersion: string;
+  updateInfo: UpdateCheckResult | null;
+  updateStatusMsg: string | null;
   onClose: () => void;
   onUpdateConfig: (patch: Partial<AssistantConfig>) => void;
   onSetMode: (mode: AssistantMode) => Promise<void>;
   onRefreshStatus: () => Promise<void>;
+  onRefreshAudioDevices: () => Promise<void>;
+  onCheckUpdates: () => Promise<void>;
+  onInstallUpdate: () => Promise<void>;
   onStartOllama: () => Promise<void>;
   onUnloadVram: () => Promise<void>;
   onPullModel: (model: string) => Promise<void>;
@@ -101,10 +112,18 @@ export function AssistantExpandedModal({
   toolLogs,
   runtimeStatus,
   pullProgressLabel,
+  audioDevices,
+  voiceTelemetry,
+  appVersion,
+  updateInfo,
+  updateStatusMsg,
   onClose,
   onUpdateConfig,
   onSetMode,
   onRefreshStatus,
+  onRefreshAudioDevices,
+  onCheckUpdates,
+  onInstallUpdate,
   onStartOllama,
   onUnloadVram,
   onPullModel,
@@ -187,8 +206,23 @@ export function AssistantExpandedModal({
           <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
             <Sparkles size={17} color="#a5b4fc" />
             <div>
-              <div style={{ fontSize: 15, fontWeight: 720 }}>
-                MilkyWatch AI Cockpit
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span style={{ fontSize: 15, fontWeight: 720 }}>
+                  MilkyWatch AI Cockpit
+                </span>
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    fontWeight: 700,
+                    fontFamily: "var(--font-mono)",
+                    padding: "2px 7px",
+                    borderRadius: 999,
+                    background: "rgba(94, 124, 255, 0.34)",
+                    border: "1px solid rgba(165, 180, 252, 0.45)",
+                  }}
+                >
+                  v{appVersion}
+                </span>
               </div>
               <div
                 style={{
@@ -614,6 +648,180 @@ export function AssistantExpandedModal({
                     aria-label="Custom wake phrase"
                     style={{ ...inputStyle, flex: 1, minWidth: 160 }}
                   />
+                </div>
+              </div>
+
+              <div style={cardBoxStyle}>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    marginBottom: 8,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 700 }}>
+                      Microphone Routing &amp; Voice Level (Bluetooth / Earphones / Drivers)
+                    </div>
+                    <div style={{ fontSize: 11, opacity: 0.72 }}>
+                      Auto-follow prefers connected Bluetooth headsets &amp; wired earphones via Windows WASAPI, or pin a specific audio device below.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void onRefreshAudioDevices()}
+                    style={pillBtn(false)}
+                  >
+                    <RefreshCw size={11} />
+                    <span>Refresh Mics</span>
+                  </button>
+                </div>
+
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "1.4fr 1fr",
+                    gap: 10,
+                    alignItems: "end",
+                  }}
+                >
+                  <label style={fieldLabel}>
+                    <span>Active Capture Device ({audioDevices.length} found)</span>
+                    <select
+                      aria-label="Cockpit audio device selector"
+                      value={config.audioInputDeviceId || "auto"}
+                      onChange={(e) =>
+                        onUpdateConfig({ audioInputDeviceId: e.target.value })
+                      }
+                      style={{ ...inputStyle, cursor: "pointer" }}
+                    >
+                      <option value="auto" style={{ background: "#121728" }}>
+                        Auto (Bluetooth / Wired Headset Priority)
+                      </option>
+                      {audioDevices.map((dev) => (
+                        <option
+                          key={dev.id}
+                          value={dev.id}
+                          style={{ background: "#121728" }}
+                        >
+                          [{dev.kind.toUpperCase()}] {dev.name}
+                          {dev.isRecommended ? " (Recommended)" : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label style={fieldLabel}>
+                    <span>
+                      Mic Boost Gain: {(config.micGain ?? 1.5).toFixed(1)}x
+                    </span>
+                    <input
+                      type="range"
+                      min={0.8}
+                      max={4.0}
+                      step={0.1}
+                      value={config.micGain ?? 1.5}
+                      onChange={(e) =>
+                        onUpdateConfig({ micGain: Number(e.target.value) })
+                      }
+                      className="milk-slider"
+                      style={{ width: "100%" }}
+                    />
+                  </label>
+                </div>
+
+                <div
+                  style={{
+                    marginTop: 8,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 10,
+                    fontSize: 11,
+                    fontFamily: "var(--font-mono)",
+                  }}
+                >
+                  <span style={{ opacity: 0.78 }}>
+                    Live Input ({voiceTelemetry.state}): {voiceTelemetry.deviceName}
+                  </span>
+                  <div
+                    style={{
+                      flex: 1,
+                      height: 6,
+                      borderRadius: 999,
+                      background: "rgba(255,255,255,0.14)",
+                      overflow: "hidden",
+                    }}
+                  >
+                    <div
+                      style={{
+                        height: "100%",
+                        width: `${Math.min(100, Math.round(voiceTelemetry.rms * 100))}%`,
+                        background:
+                          voiceTelemetry.state === "speech" ||
+                          voiceTelemetry.state === "armed"
+                            ? "#38bdf8"
+                            : "#4ade80",
+                        transition: "width 0.08s linear",
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div style={cardBoxStyle}>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 700 }}>
+                      MilkyShell Version &amp; Auto-Update (v{appVersion})
+                    </div>
+                    <div style={{ fontSize: 11, opacity: 0.72 }}>
+                      {updateStatusMsg ||
+                        (updateInfo?.updateAvailable
+                          ? `New release v${updateInfo.latestVersion} available on GitHub`
+                          : `Installed build v${appVersion} — checks GitHub Releases automatically`)}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateConfig({
+                          autoCheckUpdates: !config.autoCheckUpdates,
+                        })
+                      }
+                      style={pillBtn(config.autoCheckUpdates)}
+                    >
+                      Auto-Check: {config.autoCheckUpdates ? "ON" : "OFF"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void onCheckUpdates()}
+                      style={pillBtn(false)}
+                    >
+                      <RefreshCw size={11} />
+                      <span>Check Updates</span>
+                    </button>
+                    {updateInfo?.updateAvailable && updateInfo.downloadUrl && (
+                      <button
+                        type="button"
+                        onClick={() => void onInstallUpdate()}
+                        style={pillBtn(true)}
+                      >
+                        <Download size={11} />
+                        <span>Update to v{updateInfo.latestVersion}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             </>

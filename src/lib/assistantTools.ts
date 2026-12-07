@@ -14,8 +14,11 @@ import {
 import { getDesktopSafeBounds } from "./autoArrange";
 import {
   closeWindowByHwnd,
+  extractExeIcon,
   focusWindowStrict,
+  formatLocalIsoDateFromDate,
   getHardwareVitals,
+  getLocalDateTime,
   getSystemStatus,
   launchTarget,
   listBackgroundProcesses,
@@ -104,6 +107,14 @@ export const ASSISTANT_TOOL_CATALOG: AssistantToolDefinition[] = [
       },
     },
   },
+  {
+    name: "list_pinned_dock_apps",
+    label: "Bottom Dock Apps",
+    category: "Info & Vitals",
+    defaultRiskTier: "safe_read",
+    description: "List all applications currently pinned on MilkyShell Bottom Dock.",
+    parameters: { type: "object", properties: {} },
+  },
 
   // --- Desktop OS Control (Tier 1 & Tier 2) ---
   {
@@ -123,6 +134,44 @@ export const ASSISTANT_TOOL_CATALOG: AssistantToolDefinition[] = [
         },
       },
       required: ["target"],
+    },
+  },
+  {
+    name: "pin_app_to_bottom_dock",
+    label: "Pin App to Bottom Dock",
+    category: "MilkyShell UI",
+    defaultRiskTier: "safe_action",
+    description:
+      "Pin an application to MilkyShell's Bottom Dock (auto-extracting its icon) and optionally open it right away.",
+    parameters: {
+      type: "object",
+      properties: {
+        target: {
+          type: "string",
+          description: "App name or executable (e.g. Calculator, mspaint.exe, Spotify)",
+        },
+        name: { type: "string", description: "Optional display label for dock" },
+        openNow: {
+          type: "boolean",
+          description: "If true, also launch the app immediately after pinning",
+        },
+      },
+      required: ["target"],
+    },
+  },
+  {
+    name: "unpin_app_from_bottom_dock",
+    label: "Unpin App from Dock",
+    category: "MilkyShell UI",
+    defaultRiskTier: "confirm_required",
+    description:
+      "Remove a pinned application from MilkyShell's Bottom Dock (requires confirmation).",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "App name or target substring" },
+      },
+      required: ["query"],
     },
   },
   {
@@ -507,6 +556,17 @@ export function buildSystemContextPrompt(
   runtimeStatus: AssistantRuntimeStatus | null
 ): string {
   const now = new Date();
+  const isoLocal = formatLocalIsoDateFromDate(now);
+  const fullLocal = now.toLocaleString("en-US", {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
+  const weekdayLong = now.toLocaleDateString("en-US", { weekday: "long" });
   const hw = runtimeStatus?.hardware;
   const hwLine = hw
     ? `RAM ${Math.round(hw.ramUsedMb / 1024)}/${Math.round(hw.ramTotalMb / 1024)}GB, GPU ${hw.gpuName} (${hw.vramUsedMb}/${hw.vramTotalMb}MB VRAM)`
@@ -514,7 +574,7 @@ export function buildSystemContextPrompt(
 
   return [
     config.customSystemPrompt,
-    `Current Time: ${now.toLocaleString()}.`,
+    `Current Local DateTime: ${fullLocal} (ISO Date: ${isoLocal}, Weekday: ${weekdayLong}). Always treat THIS as today's real date and ignore any older dates from earlier messages.`,
     `Mode: ${config.mode} | Wallpaper: ${shellState.wallpaperPreset} | Global Opacity: ${shellState.globalWidgetOpacity}%.`,
     `Notes: ${shellState.notes.length}, Reminders: ${shellState.reminders.length}, Web Shortcuts: ${shellState.httpShortcuts.length}.`,
     `System: ${hwLine}.`,
@@ -590,24 +650,44 @@ export interface ToolExecutionOutcome {
 }
 
 function formatLocalIsoDate(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
+  return formatLocalIsoDateFromDate(d);
 }
+
+const WEEKDAY_NAMES = [
+  "sunday",
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "friday",
+  "saturday",
+];
 
 export function normalizeDateIsoInput(rawDate?: unknown): string {
   const s = String(rawDate ?? "").trim();
+  const lower = s.toLowerCase();
   const now = new Date();
-  if (!s || s.toLowerCase() === "today") {
+  if (!lower || lower === "today") {
     return formatLocalIsoDate(now);
   }
-  if (s.toLowerCase() === "tomorrow") {
+  if (lower === "tomorrow") {
     const tom = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
     return formatLocalIsoDate(tom);
   }
+  if (lower === "yesterday") {
+    const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    return formatLocalIsoDate(yest);
+  }
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
     return s;
+  }
+  const cleanWd = lower.replace(/^next\s+/, "");
+  const wdIdx = WEEKDAY_NAMES.indexOf(cleanWd);
+  if (wdIdx !== -1) {
+    let delta = (wdIdx - now.getDay() + 7) % 7;
+    if (delta === 0) delta = 7;
+    const nextDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() + delta);
+    return formatLocalIsoDate(nextDay);
   }
   const parsed = new Date(s);
   if (!Number.isNaN(parsed.getTime())) {
@@ -621,18 +701,36 @@ export function stripWakeWordPrefix(raw: string, configuredWakeWord?: string): s
   const candidates = [
     configuredWakeWord?.trim(),
     "wake up milky",
+    "wake up milki",
+    "wake up milk",
     "wake up daddy",
+    "wake up daddy's",
   ].filter((x): x is string => Boolean(x && x.length > 0));
 
   for (const phrase of candidates) {
     const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const re = new RegExp(`^${escaped}[\\s,.:;!?-]*`, "i");
+    const re = new RegExp(`^(?:(?:hey|ok|okay)\\s+)?${escaped}[\\s,.:;!?-]*`, "i");
     if (re.test(trimmed)) {
-      const stripped = trimmed.replace(re, "").trim();
-      if (stripped.length > 0) return stripped;
+      return trimmed.replace(re, "").trim();
     }
   }
   return trimmed;
+}
+
+export function isAuthoritativeDateTimeQuestion(rawInput: string): boolean {
+  const lower = rawInput.trim().toLowerCase();
+  if (!lower) return false;
+  if (/\b(remind|reminder|event|meeting|schedule|note|create|add|edit|modify|delete|remove|open|pin)\b/.test(lower)) {
+    return false;
+  }
+  return (
+    /^(what(?:'s| is)?\s+(?:the\s+)?(?:current\s+)?(?:today(?:'s)?\s+)?(?:date(?:\s+and\s+time)?|time(?:\s+and\s+date)?|day(?:\s+is\s+(?:it|today))?))\??$/.test(
+      lower
+    ) ||
+    /\b(what time is it|what is the time|what's the time|current time|time right now|what is today's date|what's today's date|what date is it|what is the date|what's the date|what day is it|what day is today|read(?:\s+the)?\s+date(?:\s+and\s+time)?|read(?:\s+the)?\s+time|tell me(?:\s+the)?\s+date(?:\s+and\s+time)?|tell me(?:\s+the)?\s+time|date and time|time and date|date today|today's date)\b/.test(
+      lower
+    )
+  );
 }
 
 function clampPct(n: unknown, fallback = 50): number {
@@ -648,16 +746,8 @@ export async function executeApprovedTool(
 ): Promise<ToolExecutionOutcome> {
   switch (toolName) {
     case "get_time_and_date": {
-      const now = new Date();
-      const str = now.toLocaleString([], {
-        weekday: "short",
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      });
-      return { ok: true, summary: str, data: { nowIso: now.toISOString(), display: str } };
+      const dt = await getLocalDateTime();
+      return { ok: true, summary: dt.spokenSummary, data: dt };
     }
 
     case "get_system_vitals": {
@@ -737,12 +827,129 @@ export async function executeApprovedTool(
       };
     }
 
+    case "list_pinned_dock_apps": {
+      const pinned = ctx.shellState.pinnedApps;
+      return {
+        ok: true,
+        summary:
+          pinned.length === 0
+            ? "Bottom Dock has no pinned apps"
+            : `${pinned.length} pinned: ${pinned.map((p) => p.name).join(", ")}`,
+        data: pinned.map((p) => ({ id: p.id, name: p.name, target: p.target })),
+      };
+    }
+
     case "open_app": {
       const raw = String(args.target ?? "").trim();
       if (!raw) return { ok: false, summary: "Missing target app or URL" };
-      const target = canonicalizeOpenAppTarget(raw, ctx.shellState);
+      let target = canonicalizeOpenAppTarget(raw, ctx.shellState);
+      if (target === raw && !raw.includes(".") && !raw.includes(":")) {
+        const installed = await listInstalledApps();
+        const found = installed.find((a) =>
+          a.name.toLowerCase().includes(raw.toLowerCase())
+        );
+        if (found) target = found.target;
+      }
       await launchTarget(target);
       return { ok: true, summary: `Launched ${target}` };
+    }
+
+    case "pin_app_to_bottom_dock": {
+      const raw = String(args.target ?? "").trim();
+      if (!raw) return { ok: false, summary: "Missing app target or name" };
+      const openNow = Boolean(args.openNow ?? false);
+      const canonical = canonicalizeOpenAppTarget(raw, ctx.shellState);
+      const qLower = raw.toLowerCase();
+
+      const installed = await listInstalledApps();
+      const installedHit = installed.find(
+        (a) =>
+          a.target.toLowerCase() === canonical.toLowerCase() ||
+          a.name.toLowerCase() === qLower ||
+          a.name.toLowerCase().includes(qLower)
+      );
+
+      const resolvedTarget = installedHit?.target ?? canonical;
+      const baseStem =
+        resolvedTarget
+          .split(/[\\/]/)
+          .pop()
+          ?.replace(/\.(exe|lnk)$/i, "") || raw;
+      const displayName =
+        (typeof args.name === "string" && args.name.trim()) ||
+        installedHit?.name ||
+        baseStem.charAt(0).toUpperCase() + baseStem.slice(1);
+
+      const iconDataUrl =
+        installedHit?.iconDataUrl ??
+        (await extractExeIcon(resolvedTarget).catch(() => null));
+
+      const normTarget = resolvedTarget.toLowerCase();
+      const alreadyPinned = ctx.shellState.pinnedApps.find(
+        (p) =>
+          p.target.toLowerCase() === normTarget ||
+          p.name.toLowerCase() === displayName.toLowerCase()
+      );
+
+      if (!alreadyPinned) {
+        const fallbackIcon = resolvedTarget.toLowerCase().includes("calc")
+          ? "calculator"
+          : resolvedTarget.toLowerCase().includes("paint")
+            ? "palette"
+            : resolvedTarget.toLowerCase().includes("notepad")
+              ? "notepad"
+              : resolvedTarget.toLowerCase().includes("wt") ||
+                  resolvedTarget.toLowerCase().includes("cmd")
+                ? "terminal"
+                : resolvedTarget.toLowerCase().includes("edge") ||
+                    resolvedTarget.toLowerCase().includes("chrome")
+                  ? "browser"
+                  : "app";
+
+        ctx.mutateShellState((prev) => ({
+          ...prev,
+          pinnedApps: [
+            ...prev.pinnedApps,
+            {
+              id: `pin-ai-${Date.now()}`,
+              name: displayName,
+              target: resolvedTarget,
+              iconDataUrl,
+              fallbackIcon,
+            },
+          ],
+        }));
+      }
+
+      if (openNow) {
+        await launchTarget(resolvedTarget);
+      }
+
+      const verb = alreadyPinned
+        ? `Already pinned '${alreadyPinned.name}'`
+        : `Pinned '${displayName}' to Bottom Dock`;
+      return {
+        ok: true,
+        summary: openNow ? `${verb} & opened` : verb,
+      };
+    }
+
+    case "unpin_app_from_bottom_dock": {
+      const q = String(args.query ?? "").trim().toLowerCase();
+      if (!q) return { ok: false, summary: "Need pinned app name or target" };
+      const hit = ctx.shellState.pinnedApps.find(
+        (p) =>
+          p.name.toLowerCase().includes(q) ||
+          p.target.toLowerCase().includes(q)
+      );
+      if (!hit) {
+        return { ok: false, summary: `No Bottom Dock pin matched '${q}'` };
+      }
+      ctx.mutateShellState((prev) => ({
+        ...prev,
+        pinnedApps: prev.pinnedApps.filter((p) => p.id !== hit.id),
+      }));
+      return { ok: true, summary: `Unpinned '${hit.name}' from Bottom Dock` };
     }
 
     case "focus_window": {
@@ -1267,11 +1474,12 @@ export function tryParseDirectToolPlan(
     }
     if (lc === "note" && argStr) {
       const [title, ...body] = argStr.split("|");
+      const normalizedBody = body.join("|").replace(/\\n/g, "\n").trim();
       return {
         toolName: "create_sticky_note",
         arguments: {
           title: (title ?? "Quick Note").trim(),
-          content: body.join("|").trim() || (title ?? "").trim(),
+          content: normalizedBody || (title ?? "").trim(),
           pin: true,
         },
       };
@@ -1327,12 +1535,61 @@ export function tryParseDirectToolPlan(
         arguments: { query: argStr },
       };
     }
+    if (lc === "dock") {
+      return { toolName: "list_pinned_dock_apps", arguments: {} };
+    }
+    if (lc === "pin" && argStr) {
+      return {
+        toolName: "pin_app_to_bottom_dock",
+        arguments: { target: argStr, openNow: false },
+      };
+    }
+    if (lc === "openpin" && argStr) {
+      return {
+        toolName: "pin_app_to_bottom_dock",
+        arguments: { target: argStr, openNow: true },
+      };
+    }
+    if (lc === "unpin" && argStr) {
+      return {
+        toolName: "unpin_app_from_bottom_dock",
+        arguments: { query: argStr },
+      };
+    }
     if (lc === "power" && argStr) {
       return { toolName: "power_action", arguments: { action: argStr } };
     }
   }
 
   if (!allowNaturalFallback) return null;
+
+  const openPinMatch = input.match(
+    /^(?:open|launch|start)\s+(?:and\s+)?pin\s+(.+?)(?:\s+to\s+(?:the\s+)?(?:bottom\s+)?dock)?$/i
+  );
+  if (openPinMatch) {
+    return {
+      toolName: "pin_app_to_bottom_dock",
+      arguments: { target: openPinMatch[1].trim(), openNow: true },
+    };
+  }
+  const pinDockMatch = input.match(
+    /^pin\s+(.+?)(?:\s+to\s+(?:the\s+)?(?:bottom\s+)?dock)?$/i
+  );
+  if (pinDockMatch) {
+    return {
+      toolName: "pin_app_to_bottom_dock",
+      arguments: { target: pinDockMatch[1].trim(), openNow: false },
+    };
+  }
+  const unpinDockMatch = input.match(
+    /^(?:unpin|remove)\s+(.+?)\s+from\s+(?:the\s+)?(?:bottom\s+)?dock$/i
+  );
+  if (unpinDockMatch) {
+    return {
+      toolName: "unpin_app_from_bottom_dock",
+      arguments: { query: unpinDockMatch[1].trim() },
+    };
+  }
 
   const delNoteMatch = input.match(/^(?:delete|remove)\s+note\s+(.+)$/i);
   if (delNoteMatch) {
@@ -1374,7 +1631,7 @@ export function tryParseDirectToolPlan(
   if (/\b(ram|vram|gpu|memory|cpu|vitals|battery|status)\b/.test(lower)) {
     return { toolName: "get_system_vitals", arguments: {} };
   }
-  if (/\b(what time|current time|date today|day is it)\b/.test(lower)) {
+  if (isAuthoritativeDateTimeQuestion(lower)) {
     return { toolName: "get_time_and_date", arguments: {} };
   }
   if (/\btile\b/.test(lower)) {

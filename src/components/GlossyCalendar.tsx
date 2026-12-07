@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Calendar as CalendarIcon,
@@ -8,6 +8,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { getGlassPanelStyle } from "../lib/glassStyle";
+import { formatLocalIsoDateFromDate, getLocalDateTime, isTauriRuntime } from "../lib/tauri";
 import { CalendarReminder } from "../types/shell";
 
 interface GlossyCalendarProps {
@@ -23,10 +24,7 @@ const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 const SPRING_SPEC = { type: "spring" as const, stiffness: 380, damping: 28 };
 
 function toIsoDate(d: Date): string {
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+  return formatLocalIsoDateFromDate(d);
 }
 
 export function GlossyCalendar({
@@ -45,11 +43,48 @@ export function GlossyCalendar({
   const [adding, setAdding] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [newTime, setNewTime] = useState("18:00");
+  const prevTodayIsoRef = useRef(toIsoDate(now));
+  const selectedIsoRef = useRef(toIsoDate(selectedDate));
+  selectedIsoRef.current = toIsoDate(selectedDate);
 
-  // Refresh midnight date rollover without duplicating the top-gap live clock
+  // Sync everyday midnight rollover & sleep/hibernate resume with OS local date
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 30_000);
-    return () => window.clearInterval(timer);
+    let cancelled = false;
+    const refreshToday = async () => {
+      let current = new Date();
+      if (isTauriRuntime()) {
+        try {
+          const dt = await getLocalDateTime();
+          if (!cancelled) {
+            current = new Date(dt.year, dt.month - 1, dt.day, dt.hour24, dt.minute, dt.second);
+          }
+        } catch {
+          // Keep JS local Date fallback
+        }
+      }
+      if (cancelled) return;
+      const nextTodayIso = toIsoDate(current);
+      setNow(current);
+      if (nextTodayIso !== prevTodayIsoRef.current) {
+        const wasTrackingToday = selectedIsoRef.current === prevTodayIsoRef.current;
+        prevTodayIsoRef.current = nextTodayIso;
+        if (wasTrackingToday) {
+          setSelectedDate(current);
+          setViewMonth(new Date(current.getFullYear(), current.getMonth(), 1));
+        }
+      }
+    };
+
+    void refreshToday();
+    const timer = window.setInterval(() => void refreshToday(), 10_000);
+    window.addEventListener("focus", refreshToday);
+    document.addEventListener("visibilitychange", refreshToday);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshToday);
+      document.removeEventListener("visibilitychange", refreshToday);
+    };
   }, []);
 
   const todayIso = toIsoDate(now);

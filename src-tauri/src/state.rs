@@ -320,7 +320,7 @@ impl Default for ShellState {
             custom_wallpaper_path: None,
             reminders: vec![CalendarReminder {
                 id: "rem-1".to_string(),
-                date_iso: "2026-11-29".to_string(),
+                date_iso: crate::system::current_local_date_iso(),
                 time: "20:30".to_string(),
                 title: "Customize docks & shortcuts".to_string(),
             }],

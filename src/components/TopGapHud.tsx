@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Layers, Power, RotateCcw, SlidersHorizontal } from "lucide-react";
+import { getLocalDateTime, isTauriRuntime } from "../lib/tauri";
 import { TransparencyWidgetId } from "../types/shell";
 import { PowerMenuList } from "./PowerMenuList";
 
@@ -35,10 +36,59 @@ export function TopGapHud({
 }: TopGapHudProps) {
   const [now, setNow] = useState(() => new Date());
   const [powerOpen, setPowerOpen] = useState(false);
+  const clockOffsetMsRef = useRef(0);
+  const lastWallTickRef = useRef(Date.now());
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 1000);
-    return () => window.clearInterval(timer);
+    let cancelled = false;
+    const syncOsClock = async () => {
+      if (!isTauriRuntime()) return;
+      try {
+        const dt = await getLocalDateTime();
+        if (cancelled) return;
+        const osWall = new Date(
+          dt.year,
+          dt.month - 1,
+          dt.day,
+          dt.hour24,
+          dt.minute,
+          dt.second
+        );
+        clockOffsetMsRef.current = osWall.getTime() - Date.now();
+        setNow(new Date(Date.now() + clockOffsetMsRef.current));
+      } catch {
+        // Fallback to local Date if IPC unavailable
+      }
+    };
+
+    void syncOsClock();
+
+    const tick = () => {
+      const currentWall = Date.now();
+      const gap = Math.abs(currentWall - lastWallTickRef.current);
+      lastWallTickRef.current = currentWall;
+      if (gap > 8000) {
+        void syncOsClock();
+      }
+      setNow(new Date(currentWall + clockOffsetMsRef.current));
+    };
+
+    const timer = window.setInterval(tick, 1000);
+    const osResyncTimer = window.setInterval(() => void syncOsClock(), 60_000);
+    const handleWakeOrFocus = () => {
+      void syncOsClock();
+      setNow(new Date(Date.now() + clockOffsetMsRef.current));
+    };
+    window.addEventListener("focus", handleWakeOrFocus);
+    document.addEventListener("visibilitychange", handleWakeOrFocus);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.clearInterval(osResyncTimer);
+      window.removeEventListener("focus", handleWakeOrFocus);
+      document.removeEventListener("visibilitychange", handleWakeOrFocus);
+    };
   }, []);
 
   const timeStr = now.toLocaleTimeString([], {
@@ -49,6 +99,12 @@ export function TopGapHud({
   const dateDayStr = now.toLocaleDateString([], {
     weekday: "short",
     month: "short",
+    day: "numeric",
+  });
+  const fullDateTooltip = now.toLocaleDateString([], {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
     day: "numeric",
   });
 
@@ -243,6 +299,7 @@ export function TopGapHud({
         initial={{ opacity: 0, y: -8 }}
         animate={bootComplete ? { opacity: 1, y: 0 } : { opacity: 0, y: -8 }}
         transition={SPRING_SPEC}
+        title={fullDateTooltip}
         className="glossy-panel-dark"
         style={{
           pointerEvents: bootComplete ? "auto" : "none",

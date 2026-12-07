@@ -20,7 +20,7 @@ use windows::{
         DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
         GetPhysicalMonitorsFromHMONITOR, SetMonitorBrightness, PHYSICAL_MONITOR,
     },
-    Win32::Foundation::{HANDLE, POINT},
+    Win32::Foundation::{HANDLE, POINT, SYSTEMTIME},
     Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY},
     Win32::Media::Audio::{
         eConsole, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator,
@@ -35,6 +35,7 @@ use windows::{
     },
     Win32::System::Power::{GetSystemPowerStatus, SetSuspendState, SYSTEM_POWER_STATUS},
     Win32::System::Shutdown::{ExitWindowsEx, LockWorkStation, EWX_LOGOFF, SHUTDOWN_REASON},
+    Win32::System::SystemInformation::GetLocalTime,
     Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
         VK_LWIN,
@@ -609,4 +610,153 @@ pub fn send_win_cast_shortcut() -> Result<(), String> {
         });
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalDateTimeInfo {
+    pub year: u16,
+    pub month: u16,
+    pub day: u16,
+    pub weekday_index: u16,
+    pub hour24: u16,
+    pub minute: u16,
+    pub second: u16,
+    pub date_iso: String,
+    pub weekday_short: String,
+    pub weekday_long: String,
+    pub month_short: String,
+    pub month_long: String,
+    pub time12: String,
+    pub time24: String,
+    pub display_summary: String,
+    pub spoken_summary: String,
+}
+
+const WEEKDAYS_SHORT: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const WEEKDAYS_LONG: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+const MONTHS_SHORT: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+const MONTHS_LONG: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+pub fn format_local_datetime_parts(
+    year: u16,
+    month: u16,
+    day: u16,
+    weekday_index: u16,
+    hour24: u16,
+    minute: u16,
+    second: u16,
+) -> LocalDateTimeInfo {
+    let wd_idx = (weekday_index as usize).min(6);
+    let mo_idx = month.saturating_sub(1).min(11) as usize;
+    let weekday_short = WEEKDAYS_SHORT[wd_idx].to_string();
+    let weekday_long = WEEKDAYS_LONG[wd_idx].to_string();
+    let month_short = MONTHS_SHORT[mo_idx].to_string();
+    let month_long = MONTHS_LONG[mo_idx].to_string();
+
+    let am_pm = if hour24 >= 12 { "PM" } else { "AM" };
+    let h12 = match hour24 % 12 {
+        0 => 12,
+        v => v,
+    };
+    let time12 = format!("{h12:02}:{minute:02}:{second:02} {am_pm}");
+    let time12_no_sec = format!("{h12}:{minute:02} {am_pm}");
+    let time24 = format!("{hour24:02}:{minute:02}:{second:02}");
+    let date_iso = format!("{year:04}-{month:02}-{day:02}");
+    let display_summary = format!("{weekday_short}, {month_short} {day}, {year} · {time12}");
+    let spoken_summary = format!("{weekday_long}, {month_long} {day}, {year} at {time12_no_sec}");
+
+    LocalDateTimeInfo {
+        year,
+        month,
+        day,
+        weekday_index,
+        hour24,
+        minute,
+        second,
+        date_iso,
+        weekday_short,
+        weekday_long,
+        month_short,
+        month_long,
+        time12,
+        time24,
+        display_summary,
+        spoken_summary,
+    }
+}
+
+pub fn read_local_datetime() -> LocalDateTimeInfo {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        let st: SYSTEMTIME = GetLocalTime();
+        format_local_datetime_parts(
+            st.wYear,
+            st.wMonth,
+            st.wDay,
+            st.wDayOfWeek,
+            st.wHour,
+            st.wMinute,
+            st.wSecond,
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        format_local_datetime_parts(2026, 12, 8, 2, 0, 0, 0)
+    }
+}
+
+pub fn current_local_date_iso() -> String {
+    read_local_datetime().date_iso
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_local_midnight_and_noon_dates_accurately() {
+        let midnight = format_local_datetime_parts(2026, 12, 8, 2, 0, 5, 9);
+        assert_eq!(midnight.date_iso, "2026-12-08");
+        assert_eq!(midnight.weekday_long, "Tuesday");
+        assert_eq!(midnight.month_long, "December");
+        assert_eq!(midnight.time12, "12:05:09 AM");
+        assert_eq!(
+            midnight.spoken_summary,
+            "Tuesday, December 8, 2026 at 12:05 AM"
+        );
+
+        let noon = format_local_datetime_parts(2026, 12, 8, 2, 12, 30, 0);
+        assert_eq!(noon.time12, "12:30:00 PM");
+        assert_eq!(noon.spoken_summary, "Tuesday, December 8, 2026 at 12:30 PM");
+
+        let live = read_local_datetime();
+        assert!(live.year >= 2026);
+        assert!((1..=12).contains(&live.month));
+        assert!((1..=31).contains(&live.day));
+        assert_eq!(live.date_iso.len(), 10);
+    }
 }

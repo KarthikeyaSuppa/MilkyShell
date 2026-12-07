@@ -5,21 +5,29 @@ import {
   buildSystemContextPrompt,
   canonicalizeOpenAppTarget,
   executeApprovedTool,
+  isAuthoritativeDateTimeQuestion,
   stripWakeWordPrefix,
   tryParseDirectToolPlan,
 } from "../lib/assistantTools";
 import {
   appendAssistantAudit,
   assistantOllamaChat,
+  checkForAppUpdate,
   classifyAssistantTool,
   clearAssistantHistory,
+  configureVoiceListener,
   DEFAULT_ASSISTANT_STORE,
+  downloadAndInstallUpdate,
   exportAssistantTraining,
+  getAppVersion,
   getAssistantRuntimeStatus,
   getAssistantStore,
   isTauriRuntime,
+  listAudioInputs,
   pullOllamaModel,
   saveAssistantStore,
+  setVoicePtt,
+  setVoiceTtsSpeaking,
   startOllamaService,
   unloadOllamaModels,
 } from "../lib/tauri";
@@ -28,6 +36,7 @@ import {
   AssistantMode,
   AssistantRuntimeStatus,
   AssistantStore,
+  AudioInputDeviceInfo,
   ChatMessageEntry,
   ChatToolCallRef,
   OllamaHistoryMessage,
@@ -36,6 +45,9 @@ import {
   ToolCallAuditEntry,
   TrainingExportResult,
   TransparencyWidgetId,
+  UpdateCheckResult,
+  VoiceTelemetryEvent,
+  VoiceTranscriptEvent,
 } from "../types/shell";
 
 interface UseMilkyAssistantOptions {
@@ -60,10 +72,26 @@ export function useMilkyAssistant({
   const [pullProgressLabel, setPullProgressLabel] = useState<string | null>(
     null
   );
+  const [audioDevices, setAudioDevices] = useState<AudioInputDeviceInfo[]>([]);
+  const [voiceTelemetry, setVoiceTelemetry] = useState<VoiceTelemetryEvent>({
+    state: "idle",
+    rms: 0,
+    peak: 0,
+    deviceId: "",
+    deviceName: "Auto (Headset / Bluetooth)",
+    deviceKind: "mic",
+    engine: "Windows WASAPI",
+    errorMessage: null,
+  });
+  const [pttActive, setPttActive] = useState(false);
+  const [appVersion, setAppVersion] = useState("2.1.0");
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updateStatusMsg, setUpdateStatusMsg] = useState<string | null>(null);
 
   const storeRef = useRef(store);
   const shellStateRef = useRef(shellState);
   const runtimeRef = useRef(runtimeStatus);
+  const sendPromptRef = useRef<((text: string) => Promise<void>) | null>(null);
 
   useEffect(() => {
     storeRef.current = store;
@@ -97,23 +125,82 @@ export function useMilkyAssistant({
     []
   );
 
+  const refreshAudioDevices = useCallback(async () => {
+    try {
+      const list = await listAudioInputs();
+      setAudioDevices(list);
+    } catch {
+      // Ignore transient audio device enumeration error
+    }
+  }, []);
+
+  const checkUpdates = useCallback(async () => {
+    setUpdateStatusMsg("Checking GitHub releases...");
+    try {
+      const res = await checkForAppUpdate();
+      setUpdateInfo(res);
+      if (res.error) {
+        setUpdateStatusMsg(res.error);
+      } else if (res.updateAvailable) {
+        setUpdateStatusMsg(`Update v${res.latestVersion} ready`);
+      } else {
+        setUpdateStatusMsg(`Up to date (v${res.currentVersion})`);
+      }
+    } catch (err) {
+      setUpdateStatusMsg(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  const installLatestUpdate = useCallback(async () => {
+    if (!updateInfo?.downloadUrl || !updateInfo?.assetName) return;
+    setUpdateStatusMsg(`Downloading ${updateInfo.assetName}...`);
+    try {
+      const msg = await downloadAndInstallUpdate(
+        updateInfo.downloadUrl,
+        updateInfo.assetName
+      );
+      setUpdateStatusMsg(msg);
+    } catch (err) {
+      setUpdateStatusMsg(err instanceof Error ? err.message : String(err));
+    }
+  }, [updateInfo]);
+
   useEffect(() => {
     let cancelled = false;
     async function init() {
-      const loaded = await getAssistantStore();
+      const [loaded, ver] = await Promise.all([
+        getAssistantStore(),
+        getAppVersion().catch(() => "2.1.0"),
+      ]);
       if (cancelled) return;
       storeRef.current = loaded;
       setStore(loaded);
-      await refreshStatus(loaded.config);
+      setAppVersion(ver);
+      await Promise.all([
+        refreshStatus(loaded.config),
+        refreshAudioDevices(),
+        configureVoiceListener(loaded.config),
+      ]);
     }
     void init();
 
     const pollTimer = window.setInterval(() => {
       void refreshStatus();
+      void refreshAudioDevices();
     }, 15000);
+
+    const startupUpdateTimer = window.setTimeout(() => {
+      if (!cancelled && storeRef.current.config.autoCheckUpdates) {
+        void checkForAppUpdate().then((res) => {
+          if (!cancelled) setUpdateInfo(res);
+        }).catch(() => {});
+      }
+    }, 5500);
 
     let unlistenToken: (() => void) | undefined;
     let unlistenPull: (() => void) | undefined;
+    let unlistenVoiceLevel: (() => void) | undefined;
+    let unlistenVoiceTranscript: (() => void) | undefined;
 
     if (isTauriRuntime()) {
       void listen<{ turnId: string; delta: string }>(
@@ -144,35 +231,90 @@ export function useMilkyAssistant({
       }).then((fn) => {
         unlistenPull = fn;
       });
+
+      void listen<VoiceTelemetryEvent>("milkyshell:voice-level", (event) => {
+        if (!cancelled && event.payload) {
+          setVoiceTelemetry(event.payload);
+        }
+      }).then((fn) => {
+        unlistenVoiceLevel = fn;
+      });
+
+      void listen<VoiceTranscriptEvent>(
+        "milkyshell:voice-transcript",
+        (event) => {
+          if (cancelled || !event.payload) return;
+          setPttActive(false);
+          if (event.payload.kind === "armed") {
+            setVoiceTelemetry((prev) => ({
+              ...prev,
+              state: "armed",
+              deviceName: event.payload.deviceName,
+              engine: event.payload.engine,
+            }));
+            return;
+          }
+          if (event.payload.kind === "command" && event.payload.text.trim()) {
+            void sendPromptRef.current?.(event.payload.text);
+          }
+        }
+      ).then((fn) => {
+        unlistenVoiceTranscript = fn;
+      });
     }
 
     return () => {
       cancelled = true;
       window.clearInterval(pollTimer);
+      window.clearTimeout(startupUpdateTimer);
       unlistenToken?.();
       unlistenPull?.();
+      unlistenVoiceLevel?.();
+      unlistenVoiceTranscript?.();
     };
-  }, [refreshStatus]);
+  }, [refreshAudioDevices, refreshStatus]);
 
   const speakIfEnabled = useCallback((text: string, cfg: AssistantConfig) => {
     if (!cfg.speakReplies || !text.trim()) return;
+    void setVoiceTtsSpeaking(true);
+    const releaseSafety = globalThis.setTimeout(() => {
+      void setVoiceTtsSpeaking(false);
+    }, 8000);
+
     if (runtimeRef.current?.sidecarRunning) {
       void fetch(`${cfg.voiceSidecarUrl.replace(/\/$/, "")}/tts/speak`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: text.slice(0, 300) }),
-      }).catch(() => {});
+      })
+        .catch(() => {})
+        .finally(() => {
+          globalThis.clearTimeout(releaseSafety);
+          void setVoiceTtsSpeaking(false);
+        });
       return;
     }
-    if ("speechSynthesis" in window) {
+    if ("speechSynthesis" in globalThis) {
       try {
-        window.speechSynthesis.cancel();
+        globalThis.speechSynthesis.cancel();
         const utter = new SpeechSynthesisUtterance(text.slice(0, 260));
-        utter.rate = 1.06;
-        window.speechSynthesis.speak(utter);
+        utter.rate = 1.04;
+        utter.onend = () => {
+          globalThis.clearTimeout(releaseSafety);
+          void setVoiceTtsSpeaking(false);
+        };
+        utter.onerror = () => {
+          globalThis.clearTimeout(releaseSafety);
+          void setVoiceTtsSpeaking(false);
+        };
+        globalThis.speechSynthesis.speak(utter);
       } catch {
-        // Ignore speech API failure
+        globalThis.clearTimeout(releaseSafety);
+        void setVoiceTtsSpeaking(false);
       }
+    } else {
+      globalThis.clearTimeout(releaseSafety);
+      void setVoiceTtsSpeaking(false);
     }
   }, []);
 
@@ -186,6 +328,15 @@ export function useMilkyAssistant({
         },
       };
       persistStore(next);
+      if (
+        patch.wakeWord !== undefined ||
+        patch.wakeEnabled !== undefined ||
+        patch.audioInputDeviceId !== undefined ||
+        patch.micGain !== undefined ||
+        patch.voiceSidecarUrl !== undefined
+      ) {
+        void configureVoiceListener(next.config);
+      }
       if (
         (patch.wakeWord !== undefined || patch.wakeEnabled !== undefined) &&
         runtimeRef.current?.sidecarRunning
@@ -275,7 +426,10 @@ export function useMilkyAssistant({
       if (!ss) return;
 
       const args = { ...rawArgs };
-      if (toolName === "open_app" && typeof args.target === "string") {
+      if (
+        (toolName === "open_app" || toolName === "pin_app_to_bottom_dock") &&
+        typeof args.target === "string"
+      ) {
         args.target = canonicalizeOpenAppTarget(args.target, ss);
       }
 
@@ -423,10 +577,44 @@ export function useMilkyAssistant({
       const cfg = storeRef.current.config;
       const text = stripWakeWordPrefix(rawInput, cfg.wakeWord);
       const ss = shellStateRef.current;
-      if (!text || !ss || isBusy) return;
+      if (!ss || isBusy) return;
+
+      if (!text) {
+        persistStore({
+          ...storeRef.current,
+          messages: [
+            ...storeRef.current.messages,
+            {
+              id: `msg-a-${Date.now()}`,
+              role: "assistant",
+              content: `Listening after "${cfg.wakeWord}" — ask a command (e.g. date & time, open app, create note).`,
+              timestampMs: Date.now(),
+              modelUsed: "MilkyWatch Voice",
+              toolCalls: [],
+            },
+          ],
+        });
+        return;
+      }
 
       const turnId = `turn-${Date.now()}`;
       const isOnline = Boolean(runtimeRef.current?.ollamaRunning);
+
+      if (isAuthoritativeDateTimeQuestion(text)) {
+        setIsBusy(true);
+        try {
+          await runDirectSingleTool(
+            turnId,
+            "get_time_and_date",
+            {},
+            "direct",
+            text
+          );
+        } finally {
+          setIsBusy(false);
+        }
+        return;
+      }
 
       const directPlan = tryParseDirectToolPlan(text, !isOnline);
       if (directPlan) {
@@ -528,7 +716,11 @@ export function useMilkyAssistant({
 
           for (const proposed of resp.toolCalls) {
             const args = { ...proposed.arguments };
-            if (proposed.name === "open_app" && typeof args.target === "string") {
+            if (
+              (proposed.name === "open_app" ||
+                proposed.name === "pin_app_to_bottom_dock") &&
+              typeof args.target === "string"
+            ) {
               args.target = canonicalizeOpenAppTarget(
                 args.target,
                 shellStateRef.current ?? ss
@@ -835,6 +1027,14 @@ export function useMilkyAssistant({
     [refreshStatus]
   );
 
+  sendPromptRef.current = sendPrompt;
+
+  const togglePushToTalk = useCallback(async () => {
+    const next = !pttActive;
+    setPttActive(next);
+    await setVoicePtt(next);
+  }, [pttActive]);
+
   const handleClearHistory = useCallback(async () => {
     const next = await clearAssistantHistory();
     storeRef.current = next;
@@ -855,6 +1055,12 @@ export function useMilkyAssistant({
     streamingText,
     activeToolLabel,
     pullProgressLabel,
+    audioDevices,
+    voiceTelemetry,
+    pttActive,
+    appVersion,
+    updateInfo,
+    updateStatusMsg,
     sendPrompt,
     resolveConfirm,
     replayTool,
@@ -862,6 +1068,10 @@ export function useMilkyAssistant({
     updateConfig,
     toggleToolConfirm,
     refreshStatus,
+    refreshAudioDevices,
+    togglePushToTalk,
+    checkUpdates,
+    installLatestUpdate,
     startOllama: handleStartOllama,
     unloadVram: handleUnloadVram,
     pullModel: handlePullModel,

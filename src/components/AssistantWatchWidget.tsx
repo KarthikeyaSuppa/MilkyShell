@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { motion } from "framer-motion";
 import {
   ArrowUp,
   Check,
@@ -25,13 +25,16 @@ import {
 } from "lucide-react";
 import { ASSISTANT_TOOL_CATALOG } from "../lib/assistantTools";
 import { getGlassPanelStyle } from "../lib/glassStyle";
+import { isTauriRuntime } from "../lib/tauri";
 import {
   AssistantConfig,
   AssistantMode,
   AssistantRuntimeStatus,
+  AudioInputDeviceInfo,
   ChatMessageEntry,
   PendingToolConfirmation,
   ToolCallAuditEntry,
+  VoiceTelemetryEvent,
 } from "../types/shell";
 
 type WatchFace = "chat" | "tools" | "modes";
@@ -40,9 +43,9 @@ type ToolsSubTab = "log" | "registry";
 const SPRING_SPEC = { type: "spring" as const, stiffness: 380, damping: 28 };
 
 const QUICK_CHIPS = [
+  { label: "Date & Time", cmd: "/time" },
   { label: "Vitals", cmd: "/vitals" },
   { label: "Tile Grid", cmd: "/tile grid" },
-  { label: "Gaming 0G", cmd: "/mode gaming" },
   { label: "Focus Note", cmd: "/note Focus Sprint | Review desktop tasks" },
 ];
 
@@ -67,6 +70,9 @@ interface AssistantWatchWidgetProps {
   streamingText: string;
   activeToolLabel: string | null;
   pullProgressLabel: string | null;
+  audioDevices: AudioInputDeviceInfo[];
+  voiceTelemetry: VoiceTelemetryEvent;
+  pttActive: boolean;
   bgOpacity: number;
   isSelectedForTransparency: boolean;
   onSelectForTransparency: () => void;
@@ -77,6 +83,8 @@ interface AssistantWatchWidgetProps {
   onUpdateConfig: (patch: Partial<AssistantConfig>) => void;
   onToggleToolConfirm: (toolName: string, requireConfirm: boolean) => void;
   onRefreshStatus: () => Promise<void>;
+  onRefreshAudioDevices: () => Promise<void>;
+  onTogglePtt: () => Promise<void>;
   onStartOllama: () => Promise<void>;
   onUnloadVram: () => Promise<void>;
   onPullModel: (model: string) => Promise<void>;
@@ -93,6 +101,9 @@ export function AssistantWatchWidget({
   streamingText,
   activeToolLabel,
   pullProgressLabel,
+  audioDevices,
+  voiceTelemetry,
+  pttActive,
   bgOpacity,
   isSelectedForTransparency,
   onSelectForTransparency,
@@ -103,6 +114,8 @@ export function AssistantWatchWidget({
   onUpdateConfig,
   onToggleToolConfirm,
   onRefreshStatus,
+  onRefreshAudioDevices,
+  onTogglePtt,
   onStartOllama,
   onUnloadVram,
   onPullModel,
@@ -111,17 +124,27 @@ export function AssistantWatchWidget({
   const [face, setFace] = useState<WatchFace>("chat");
   const [toolsSubTab, setToolsSubTab] = useState<ToolsSubTab>("log");
   const [input, setInput] = useState("");
-  const [listening, setListening] = useState(false);
+  const [browserListening, setBrowserListening] = useState(false);
   const [highlightedLogId, setHighlightedLogId] = useState<string | null>(null);
 
   const feedRef = useRef<HTMLDivElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const listening = isTauriRuntime()
+    ? pttActive ||
+      voiceTelemetry.state === "ptt" ||
+      voiceTelemetry.state === "speech" ||
+      voiceTelemetry.state === "armed"
+    : browserListening;
 
   useEffect(() => {
-    if (face === "chat" && feedRef.current) {
-      feedRef.current.scrollTop = feedRef.current.scrollHeight;
-    }
-  }, [face, messages.length, streamingText, pendingConfirm]);
+    if (face !== "chat") return;
+    const raf = window.requestAnimationFrame(() => {
+      if (feedRef.current) {
+        feedRef.current.scrollTop = feedRef.current.scrollHeight;
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [face, messages, streamingText, pendingConfirm]);
 
   const hw = runtimeStatus?.hardware;
   const vramUsedGb = hw ? (hw.vramUsedMb / 1024).toFixed(1) : "0.0";
@@ -158,9 +181,14 @@ export function AssistantWatchWidget({
   };
 
   const toggleVoiceInput = () => {
-    if (listening && recognitionRef.current) {
+    if (isTauriRuntime()) {
+      void onTogglePtt();
+      return;
+    }
+
+    if (browserListening && recognitionRef.current) {
       recognitionRef.current.stop();
-      setListening(false);
+      setBrowserListening(false);
       return;
     }
 
@@ -171,7 +199,7 @@ export function AssistantWatchWidget({
     const Ctor = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!Ctor) {
       setFace("modes");
-      onOpenExpanded("phases");
+      onOpenExpanded("resources");
       return;
     }
 
@@ -181,18 +209,29 @@ export function AssistantWatchWidget({
     rec.maxAlternatives = 1;
     rec.onresult = (ev) => {
       const transcript = ev.results?.[0]?.[0]?.transcript?.trim() ?? "";
-      setListening(false);
+      setBrowserListening(false);
       if (transcript) {
         setFace("chat");
         void onSendPrompt(transcript);
       }
     };
-    rec.onerror = () => setListening(false);
-    rec.onend = () => setListening(false);
+    rec.onerror = () => setBrowserListening(false);
+    rec.onend = () => setBrowserListening(false);
     recognitionRef.current = rec;
-    setListening(true);
+    setBrowserListening(true);
     rec.start();
   };
+
+  const deviceKindTag =
+    voiceTelemetry.deviceKind === "bluetooth"
+      ? "BT"
+      : voiceTelemetry.deviceKind === "headset"
+        ? "Earphones"
+        : voiceTelemetry.deviceKind === "usb"
+          ? "USB"
+          : voiceTelemetry.deviceKind === "driver"
+            ? "System"
+            : "Mic";
 
   const groupedTools = useMemo(() => {
     return {
@@ -622,105 +661,203 @@ export function AssistantWatchWidget({
             )}
 
             {/* Inline Phase 4 Safety Gate Confirmation Prompt */}
-            <AnimatePresence>
-              {pendingConfirm && (
-                <motion.div
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: 4 }}
-                  transition={SPRING_SPEC}
+            {pendingConfirm && (
+              <motion.div
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={SPRING_SPEC}
+                style={{
+                  borderRadius: 14,
+                  padding: "8px 9px",
+                  background: "rgba(245, 158, 11, 0.22)",
+                  border: "1px solid rgba(251, 191, 36, 0.58)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 5,
+                }}
+              >
+                <div
                   style={{
-                    borderRadius: 14,
-                    padding: "8px 9px",
-                    background: "rgba(245, 158, 11, 0.22)",
-                    border: "1px solid rgba(251, 191, 36, 0.58)",
                     display: "flex",
-                    flexDirection: "column",
+                    alignItems: "center",
                     gap: 5,
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    color: "#fde68a",
                   }}
                 >
-                  <div
+                  <ShieldAlert size={12} />
+                  <span>Safety Gate Confirm</span>
+                </div>
+                <div
+                  style={{
+                    fontSize: 9.8,
+                    fontFamily: "var(--font-mono)",
+                    color: "#ffffff",
+                    wordBreak: "break-word",
+                  }}
+                >
+                  {pendingConfirm.toolName}(
+                  {JSON.stringify(pendingConfirm.arguments)})
+                </div>
+                <div
+                  style={{
+                    fontSize: 9.5,
+                    color: "rgba(255,255,255,0.78)",
+                  }}
+                >
+                  {pendingConfirm.reason}
+                </div>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    type="button"
+                    onClick={() => void onResolveConfirm(true)}
                     style={{
+                      flex: 1,
+                      border: "1px solid rgba(74, 222, 128, 0.55)",
+                      background: "rgba(34, 197, 94, 0.38)",
+                      color: "#ffffff",
+                      borderRadius: 999,
+                      padding: "4px 8px",
+                      fontSize: 10,
+                      fontWeight: 700,
+                      cursor: "pointer",
                       display: "flex",
                       alignItems: "center",
-                      gap: 5,
-                      fontSize: 10.5,
-                      fontWeight: 700,
-                      color: "#fde68a",
+                      justifyContent: "center",
+                      gap: 4,
                     }}
                   >
-                    <ShieldAlert size={12} />
-                    <span>Safety Gate Confirm</span>
-                  </div>
-                  <div
+                    <Check size={11} />
+                    <span>Allow</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void onResolveConfirm(false)}
                     style={{
-                      fontSize: 9.8,
-                      fontFamily: "var(--font-mono)",
+                      flex: 1,
+                      border: "1px solid rgba(248, 113, 113, 0.55)",
+                      background: "rgba(239, 68, 68, 0.34)",
                       color: "#ffffff",
-                      wordBreak: "break-word",
+                      borderRadius: 999,
+                      padding: "4px 8px",
+                      fontSize: 10,
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 4,
                     }}
                   >
-                    {pendingConfirm.toolName}(
-                    {JSON.stringify(pendingConfirm.arguments)})
-                  </div>
-                  <div
-                    style={{
-                      fontSize: 9.5,
-                      color: "rgba(255,255,255,0.78)",
-                    }}
-                  >
-                    {pendingConfirm.reason}
-                  </div>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    <button
-                      type="button"
-                      onClick={() => void onResolveConfirm(true)}
-                      style={{
-                        flex: 1,
-                        border: "1px solid rgba(74, 222, 128, 0.55)",
-                        background: "rgba(34, 197, 94, 0.38)",
-                        color: "#ffffff",
-                        borderRadius: 999,
-                        padding: "4px 8px",
-                        fontSize: 10,
-                        fontWeight: 700,
-                        cursor: "pointer",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        gap: 4,
-                      }}
-                    >
-                      <Check size={11} />
-                      <span>Allow</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void onResolveConfirm(false)}
-                      style={{
-                        flex: 1,
-                        border: "1px solid rgba(248, 113, 113, 0.55)",
-                        background: "rgba(239, 68, 68, 0.34)",
-                        color: "#ffffff",
-                        borderRadius: 999,
-                        padding: "4px 8px",
-                        fontSize: 10,
-                        fontWeight: 700,
-                        cursor: "pointer",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        gap: 4,
-                      }}
-                    >
-                      <X size={11} />
-                      <span>Deny</span>
-                    </button>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+                    <X size={11} />
+                    <span>Deny</span>
+                  </button>
+                </div>
+              </motion.div>
+            )}
           </div>
+
+          {/* Live Voice Input / Wake Word Strip */}
+          {(config.wakeEnabled ||
+            pttActive ||
+            voiceTelemetry.state !== "idle") && (
+            <div
+              onClick={() => onOpenExpanded("resources")}
+              title={
+                voiceTelemetry.errorMessage ||
+                `${voiceTelemetry.deviceName} · ${voiceTelemetry.engine} (click for Audio settings)`
+              }
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 6,
+                padding: "3px 7px",
+                borderRadius: 999,
+                background:
+                  voiceTelemetry.state === "error"
+                    ? "rgba(239, 68, 68, 0.24)"
+                    : voiceTelemetry.state === "armed"
+                      ? "rgba(56, 189, 248, 0.25)"
+                      : "rgba(0, 0, 0, 0.28)",
+                border:
+                  voiceTelemetry.state === "armed" || voiceTelemetry.state === "speech"
+                    ? "1px solid rgba(56, 189, 248, 0.55)"
+                    : "1px solid rgba(255,255,255,0.14)",
+                fontSize: 8.8,
+                color: "rgba(255,255,255,0.88)",
+                cursor: "pointer",
+                flexShrink: 0,
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 4,
+                  minWidth: 0,
+                }}
+              >
+                <span
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: "50%",
+                    background:
+                      voiceTelemetry.state === "error"
+                        ? "#f87171"
+                        : voiceTelemetry.state === "armed" ||
+                            voiceTelemetry.state === "speech" ||
+                            pttActive
+                          ? "#38bdf8"
+                          : voiceTelemetry.state === "transcribing"
+                            ? "#fbbf24"
+                            : "#4ade80",
+                    flexShrink: 0,
+                  }}
+                />
+                <span
+                  style={{
+                    fontFamily: "var(--font-mono)",
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                  }}
+                >
+                  {voiceTelemetry.state === "armed"
+                    ? "Wake heard — speak command..."
+                    : voiceTelemetry.state === "transcribing"
+                      ? `Recognizing (${deviceKindTag})...`
+                      : voiceTelemetry.state === "error"
+                        ? voiceTelemetry.errorMessage || "Mic unavailable"
+                        : `${deviceKindTag} · ${voiceTelemetry.deviceName.replace(/\s*\([^)]*\)/g, "").slice(0, 18)}`}
+                </span>
+              </div>
+              <div
+                style={{
+                  width: 34,
+                  height: 4,
+                  borderRadius: 999,
+                  background: "rgba(255,255,255,0.16)",
+                  overflow: "hidden",
+                  flexShrink: 0,
+                }}
+              >
+                <div
+                  style={{
+                    height: "100%",
+                    width: `${Math.min(100, Math.round(voiceTelemetry.rms * 100))}%`,
+                    background:
+                      voiceTelemetry.state === "speech" || pttActive
+                        ? "#38bdf8"
+                        : "#4ade80",
+                    transition: "width 0.08s linear",
+                  }}
+                />
+              </div>
+            </div>
+          )}
 
           {/* Watch Crown Composer */}
           <form
@@ -742,7 +879,7 @@ export function AssistantWatchWidget({
               title={
                 listening
                   ? "Stop voice capture"
-                  : "Push-to-talk voice input (Phase 5)"
+                  : `Push-to-talk (${voiceTelemetry.deviceName})`
               }
               style={{
                 width: 24,
@@ -768,7 +905,11 @@ export function AssistantWatchWidget({
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder={
-                listening ? "Listening..." : "Ask AI or /cmd..."
+                voiceTelemetry.state === "armed"
+                  ? "Speak command now..."
+                  : listening
+                    ? "Listening..."
+                    : "Ask AI or /cmd..."
               }
               aria-label="Assistant command input"
               style={{
@@ -1108,7 +1249,7 @@ export function AssistantWatchWidget({
             overflowY: "auto",
             display: "flex",
             flexDirection: "column",
-            gap: 4.5,
+            gap: 3.5,
             paddingRight: 2,
           }}
         >
@@ -1226,8 +1367,17 @@ export function AssistantWatchWidget({
             />
             <SubsystemTile
               title="Ears"
-              detail={listening ? "Listening" : "PTT Ready"}
-              active={listening || Boolean(runtimeStatus?.sidecarRunning)}
+              detail={
+                voiceTelemetry.state === "error"
+                  ? "Mic Err"
+                  : config.wakeEnabled || listening
+                    ? `${deviceKindTag} Live`
+                    : "PTT Ready"
+              }
+              active={
+                voiceTelemetry.state !== "error" &&
+                (listening || config.wakeEnabled || Boolean(runtimeStatus?.sidecarRunning))
+              }
               onClick={toggleVoiceInput}
             />
             <SubsystemTile
@@ -1254,6 +1404,58 @@ export function AssistantWatchWidget({
                 });
               }}
             />
+          </div>
+
+          {/* Audio Input Driver / Bluetooth Headset Quick Selector */}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 4,
+              background: "rgba(0,0,0,0.22)",
+              border: "1px solid rgba(255,255,255,0.14)",
+              borderRadius: 10,
+              padding: "3px 6px",
+            }}
+          >
+            <select
+              aria-label="Select voice microphone input"
+              value={config.audioInputDeviceId || "auto"}
+              onChange={(e) =>
+                onUpdateConfig({ audioInputDeviceId: e.target.value })
+              }
+              style={{
+                flex: 1,
+                minWidth: 0,
+                background: "transparent",
+                border: "none",
+                color: "#ffffff",
+                fontSize: 9.5,
+                outline: "none",
+                cursor: "pointer",
+              }}
+            >
+              <option value="auto" style={{ background: "#141824", color: "#fff" }}>
+                Mic: Auto (BT / Earphones Priority)
+              </option>
+              {audioDevices.map((d) => (
+                <option
+                  key={d.id}
+                  value={d.id}
+                  style={{ background: "#141824", color: "#fff" }}
+                >
+                  [{d.kind.toUpperCase()}] {d.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => void onRefreshAudioDevices()}
+              title="Refresh Bluetooth, earphones & system audio mics"
+              style={bezelIconBtn(false)}
+            >
+              <RefreshCw size={9} />
+            </button>
           </div>
 
           {/* Direct Runtime Actions */}

@@ -1,0 +1,1569 @@
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use std::thread;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter};
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(target_os = "windows")]
+use windows::{
+    core::{GUID, PWSTR},
+    Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
+    Win32::Media::Audio::{
+        eCapture, eCommunications, eConsole, IAudioCaptureClient, IAudioClient, IMMDevice,
+        IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT,
+        AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE, WAVEFORMATEX,
+        WAVEFORMATEXTENSIBLE,
+    },
+    Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+        StructuredStorage::PropVariantClear, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ,
+    },
+    Win32::System::Variant::VT_LPWSTR,
+    Win32::UI::Shell::PropertiesSystem::IPropertyStore,
+};
+
+const TARGET_SAMPLE_RATE: u32 = 16_000;
+const FRAME_SAMPLES: usize = 320; // 20ms @ 16kHz
+const PRE_ROLL_SAMPLES: usize = 12_000; // 0.75s pre-roll so "Wake..." is never clipped
+const MAX_UTTERANCE_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * 10; // 10s max clip
+const MIN_UTTERANCE_SAMPLES: usize = TARGET_SAMPLE_RATE as usize / 3; // ~333ms minimum valid speech
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioInputDeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub kind: String, // "bluetooth" | "headset" | "usb" | "driver" | "mic"
+    pub is_default_console: bool,
+    pub is_default_communications: bool,
+    pub is_recommended: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceTelemetryEvent {
+    pub state: String, // "idle" | "listening" | "speech" | "armed" | "transcribing" | "ptt" | "error"
+    pub rms: f32,
+    pub peak: f32,
+    pub device_id: String,
+    pub device_name: String,
+    pub device_kind: String,
+    pub engine: String,
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceTranscriptEvent {
+    pub kind: String, // "command" | "armed"
+    pub text: String,
+    pub raw_text: String,
+    pub wake_matched: bool,
+    pub device_name: String,
+    pub engine: String,
+    pub confidence: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceListenerConfig {
+    pub wake_word: String,
+    pub wake_enabled: bool,
+    pub audio_input_device_id: String,
+    pub mic_gain: f32,
+    pub voice_sidecar_url: String,
+}
+
+impl Default for VoiceListenerConfig {
+    fn default() -> Self {
+        Self {
+            wake_word: "Wake up Milky".to_string(),
+            wake_enabled: true,
+            audio_input_device_id: "auto".to_string(),
+            mic_gain: 1.5,
+            voice_sidecar_url: "http://127.0.0.1:8765".to_string(),
+        }
+    }
+}
+
+pub struct VoiceRuntime {
+    config: Mutex<VoiceListenerConfig>,
+    ptt_active: AtomicBool,
+    tts_muted: AtomicBool,
+    armed_until: Mutex<Option<Instant>>,
+    stop_signal: AtomicBool,
+    reselect_signal: AtomicBool,
+    worker_running: AtomicBool,
+    worker_lock: Mutex<()>,
+    tts_cooldown_until: Mutex<Option<Instant>>,
+}
+
+impl VoiceRuntime {
+    pub fn new() -> Self {
+        Self {
+            config: Mutex::new(VoiceListenerConfig::default()),
+            ptt_active: AtomicBool::new(false),
+            tts_muted: AtomicBool::new(false),
+            armed_until: Mutex::new(None),
+            stop_signal: AtomicBool::new(false),
+            reselect_signal: AtomicBool::new(false),
+            worker_running: AtomicBool::new(false),
+            worker_lock: Mutex::new(()),
+            tts_cooldown_until: Mutex::new(None),
+        }
+    }
+
+    pub fn set_tts_speaking(&self, speaking: bool) {
+        self.tts_muted.store(speaking, Ordering::SeqCst);
+        if !speaking {
+            if let Ok(mut guard) = self.tts_cooldown_until.lock() {
+                *guard = Some(Instant::now() + Duration::from_millis(420));
+            }
+        }
+    }
+
+    pub fn is_tts_gated(&self) -> bool {
+        if self.tts_muted.load(Ordering::SeqCst) {
+            return true;
+        }
+        if let Ok(guard) = self.tts_cooldown_until.lock() {
+            if let Some(until) = *guard {
+                if Instant::now() < until {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn arm_wake_window(&self, duration: Duration) {
+        if let Ok(mut guard) = self.armed_until.lock() {
+            *guard = Some(Instant::now() + duration);
+        }
+    }
+
+    pub fn take_armed_active(&self) -> bool {
+        if let Ok(mut guard) = self.armed_until.lock() {
+            if let Some(until) = *guard {
+                *guard = None;
+                return Instant::now() <= until;
+            }
+        }
+        false
+    }
+
+    pub fn is_armed_active(&self) -> bool {
+        if let Ok(guard) = self.armed_until.lock() {
+            if let Some(until) = *guard {
+                return Instant::now() <= until;
+            }
+        }
+        false
+    }
+
+    pub fn configure(self: &Arc<Self>, app: &AppHandle, next: VoiceListenerConfig) {
+        let mut device_changed = false;
+        if let Ok(mut guard) = self.config.lock() {
+            device_changed = guard.audio_input_device_id != next.audio_input_device_id;
+            *guard = next.clone();
+        }
+        if device_changed {
+            self.reselect_signal.store(true, Ordering::SeqCst);
+        }
+
+        let should_run = next.wake_enabled || self.ptt_active.load(Ordering::SeqCst);
+        if should_run {
+            self.ensure_worker_started(app);
+        } else {
+            self.stop_signal.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub fn set_ptt(self: &Arc<Self>, app: &AppHandle, active: bool) {
+        self.ptt_active.store(active, Ordering::SeqCst);
+        if active {
+            self.ensure_worker_started(app);
+        } else {
+            let wake_on = self
+                .config
+                .lock()
+                .map(|c| c.wake_enabled)
+                .unwrap_or(false);
+            if !wake_on {
+                // Keep thread alive just long enough to finish transcribing the PTT buffer
+                let rt = Arc::clone(self);
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(1600));
+                    let still_needed = rt.ptt_active.load(Ordering::SeqCst)
+                        || rt.config.lock().map(|c| c.wake_enabled).unwrap_or(false);
+                    if !still_needed {
+                        rt.stop_signal.store(true, Ordering::SeqCst);
+                    }
+                });
+            }
+        }
+    }
+
+    pub fn stop(&self) {
+        self.ptt_active.store(false, Ordering::SeqCst);
+        self.stop_signal.store(true, Ordering::SeqCst);
+    }
+
+    fn ensure_worker_started(self: &Arc<Self>, app: &AppHandle) {
+        let _guard = self.worker_lock.lock();
+        self.stop_signal.store(false, Ordering::SeqCst);
+        if self.worker_running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let runtime = Arc::clone(self);
+        let app_handle = app.clone();
+        thread::spawn(move || {
+            run_capture_worker(runtime.clone(), app_handle.clone());
+            runtime.worker_running.store(false, Ordering::SeqCst);
+        });
+    }
+}
+
+pub fn classify_audio_device_kind(name: &str) -> String {
+    let lower = name.to_lowercase();
+    if lower.contains("bluetooth")
+        || lower.contains("hands-free")
+        || lower.contains("hf audio")
+        || lower.contains("bth")
+        || lower.contains("airpods")
+        || lower.contains("buds")
+        || lower.contains("tws")
+    {
+        return "bluetooth".to_string();
+    }
+    if lower.contains("headset")
+        || lower.contains("headphone")
+        || lower.contains("earphone")
+        || (lower.contains("realtek") && lower.contains("microphone") && !lower.contains("array"))
+    {
+        return "headset".to_string();
+    }
+    if lower.contains("usb")
+        || lower.contains("maono")
+        || lower.contains("blue ")
+        || lower.contains("yeti")
+        || lower.contains("rode")
+        || lower.contains("hyperx")
+        || lower.contains("fifine")
+    {
+        return "usb".to_string();
+    }
+    if lower.contains("array")
+        || lower.contains("noise-cancelling")
+        || lower.contains("asus")
+        || lower.contains("intel")
+        || lower.contains("realtek")
+        || lower.contains("virtual")
+    {
+        return "driver".to_string();
+    }
+    "mic".to_string()
+}
+
+pub fn pick_preferred_device_index(
+    devices: &[AudioInputDeviceInfo],
+    requested_id: &str,
+) -> Option<usize> {
+    if devices.is_empty() {
+        return None;
+    }
+    let req = requested_id.trim();
+    if !req.is_empty() && !req.eq_ignore_ascii_case("auto") {
+        if let Some(pos) = devices.iter().position(|d| d.id == req) {
+            return Some(pos);
+        }
+    }
+
+    // 1. Default Communications endpoint if it's a Bluetooth / wired headset / USB mic
+    if let Some(pos) = devices.iter().position(|d| {
+        d.is_default_communications
+            && matches!(d.kind.as_str(), "bluetooth" | "headset" | "usb")
+    }) {
+        return Some(pos);
+    }
+    // 2. Default Console endpoint if it's a Bluetooth / wired headset / USB mic
+    if let Some(pos) = devices.iter().position(|d| {
+        d.is_default_console && matches!(d.kind.as_str(), "bluetooth" | "headset" | "usb")
+    }) {
+        return Some(pos);
+    }
+    // 3. Any active connected Bluetooth HFP / BLE headset mic
+    if let Some(pos) = devices.iter().position(|d| d.kind == "bluetooth") {
+        return Some(pos);
+    }
+    // 4. Any active wired 3.5mm/headset mic
+    if let Some(pos) = devices.iter().position(|d| d.kind == "headset") {
+        return Some(pos);
+    }
+    // 5. Default Communications or Console
+    if let Some(pos) = devices.iter().position(|d| d.is_default_communications) {
+        return Some(pos);
+    }
+    if let Some(pos) = devices.iter().position(|d| d.is_default_console) {
+        return Some(pos);
+    }
+    Some(0)
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn read_pwstr_and_free(pw: PWSTR) -> String {
+    if pw.is_null() {
+        return String::new();
+    }
+    let s = pw.to_string().unwrap_or_default();
+    CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));
+    s
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn read_device_friendly_name(device: &IMMDevice) -> String {
+    let Ok(store): Result<IPropertyStore, _> = device.OpenPropertyStore(STGM_READ) else {
+        return "Microphone".to_string();
+    };
+    let Ok(mut pv) = store.GetValue(&PKEY_Device_FriendlyName) else {
+        return "Microphone".to_string();
+    };
+    let name = if pv.Anonymous.Anonymous.vt == VT_LPWSTR {
+        let p = pv.Anonymous.Anonymous.Anonymous.pwszVal;
+        if !p.is_null() {
+            p.to_string().unwrap_or_else(|_| "Microphone".to_string())
+        } else {
+            "Microphone".to_string()
+        }
+    } else {
+        "Microphone".to_string()
+    };
+    let _ = PropVariantClear(&mut pv);
+    name
+}
+
+pub fn list_audio_input_devices() -> Vec<AudioInputDeviceInfo> {
+    #[cfg(target_os = "windows")]
+    {
+        unsafe {
+            let com = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let mut out = Vec::new();
+            if let Ok(enumerator) =
+                CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            {
+                let console_id = enumerator
+                    .GetDefaultAudioEndpoint(eCapture, eConsole)
+                    .ok()
+                    .and_then(|d| d.GetId().ok())
+                    .map(|p| read_pwstr_and_free(p))
+                    .unwrap_or_default();
+                let comm_id = enumerator
+                    .GetDefaultAudioEndpoint(eCapture, eCommunications)
+                    .ok()
+                    .and_then(|d| d.GetId().ok())
+                    .map(|p| read_pwstr_and_free(p))
+                    .unwrap_or_default();
+
+                if let Ok(coll) = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) {
+                    let count = coll.GetCount().unwrap_or(0);
+                    for idx in 0..count {
+                        let Ok(dev) = coll.Item(idx) else { continue };
+                        let id = dev
+                            .GetId()
+                            .ok()
+                            .map(|p| read_pwstr_and_free(p))
+                            .unwrap_or_default();
+                        if id.is_empty() {
+                            continue;
+                        }
+                        let name = read_device_friendly_name(&dev);
+                        let kind = classify_audio_device_kind(&name);
+                        out.push(AudioInputDeviceInfo {
+                            is_default_console: id == console_id,
+                            is_default_communications: id == comm_id,
+                            is_recommended: false,
+                            id,
+                            name,
+                            kind,
+                        });
+                    }
+                }
+            }
+            if let Some(rec_idx) = pick_preferred_device_index(&out, "auto") {
+                if let Some(dev) = out.get_mut(rec_idx) {
+                    dev.is_recommended = true;
+                }
+            }
+            if com.is_ok() {
+                CoUninitialize();
+            }
+            out
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Vec::new()
+    }
+}
+
+pub fn encode_wav_pcm16(samples: &[i16], sample_rate: u32) -> Vec<u8> {
+    let data_bytes = (samples.len() * 2) as u32;
+    let riff_size = 36 + data_bytes;
+    let byte_rate = sample_rate * 2;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&riff_size.to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes()); // PCM subchunk size
+    wav.extend_from_slice(&1u16.to_le_bytes()); // AudioFormat = 1 (PCM)
+    wav.extend_from_slice(&1u16.to_le_bytes()); // NumChannels = 1
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes()); // BlockAlign
+    wav.extend_from_slice(&16u16.to_le_bytes()); // BitsPerSample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    for &s in samples {
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+    wav
+}
+
+/// Converts arbitrary PCM/Float multi-channel frame buffer into mono f32 [-1.0, 1.0].
+pub fn convert_frames_to_mono_f32(
+    bytes: &[u8],
+    frames: usize,
+    channels: usize,
+    bits_per_sample: u16,
+    is_float: bool,
+) -> Vec<f32> {
+    if frames == 0 || channels == 0 {
+        return Vec::new();
+    }
+    let bytes_per_sample = (bits_per_sample / 8) as usize;
+    let stride = channels * bytes_per_sample;
+    if bytes.len() < frames * stride {
+        return Vec::new();
+    }
+
+    let mut mono = Vec::with_capacity(frames);
+    for f in 0..frames {
+        let frame_off = f * stride;
+        let mut sum = 0.0f32;
+        let mut strongest = 0.0f32;
+        for ch in 0..channels {
+            let off = frame_off + ch * bytes_per_sample;
+            let val = match (is_float, bits_per_sample) {
+                (true, 32) => f32::from_le_bytes([
+                    bytes[off],
+                    bytes[off + 1],
+                    bytes[off + 2],
+                    bytes[off + 3],
+                ]),
+                (false, 16) => {
+                    let s = i16::from_le_bytes([bytes[off], bytes[off + 1]]);
+                    (s as f32) / 32768.0
+                }
+                (false, 24) => {
+                    let b0 = bytes[off] as i32;
+                    let b1 = (bytes[off + 1] as i32) << 8;
+                    let b2 = ((bytes[off + 2] as i8) as i32) << 16;
+                    ((b0 | b1 | b2) as f32) / 8_388_608.0
+                }
+                (false, 32) => {
+                    let s = i32::from_le_bytes([
+                        bytes[off],
+                        bytes[off + 1],
+                        bytes[off + 2],
+                        bytes[off + 3],
+                    ]);
+                    (s as f32) / 2_147_483_648.0
+                }
+                _ => 0.0,
+            };
+            let clean = if val.is_finite() { val.clamp(-1.0, 1.0) } else { 0.0 };
+            sum += clean;
+            if clean.abs() > strongest.abs() {
+                strongest = clean;
+            }
+        }
+        // Many headset/Realtek drivers put mono mic exclusively on L channel with 0 on R.
+        // Taking avg blended with strongest prevents -6dB loss on silent R channels.
+        let avg = sum / (channels as f32);
+        let sample = if channels > 1 && avg.abs() < strongest.abs() * 0.55 {
+            strongest
+        } else {
+            avg
+        };
+        mono.push(sample.clamp(-1.0, 1.0));
+    }
+    mono
+}
+
+/// Linearly resamples mono f32 audio from `src_rate` to `16,000 Hz`.
+pub fn resample_mono_to_16k(input: &[f32], src_rate: u32) -> Vec<f32> {
+    if input.is_empty() || src_rate == 0 {
+        return Vec::new();
+    }
+    if src_rate == TARGET_SAMPLE_RATE {
+        return input.to_vec();
+    }
+    let ratio = (src_rate as f64) / (TARGET_SAMPLE_RATE as f64);
+    let out_len = ((input.len() as f64) / ratio).round().max(1.0) as usize;
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let pos = (i as f64) * ratio;
+        let idx = (pos.floor() as usize).min(input.len() - 1);
+        let next_idx = (idx + 1).min(input.len() - 1);
+        let frac = (pos - (idx as f64)) as f32;
+        out.push(input[idx] * (1.0 - frac) + input[next_idx] * frac);
+    }
+    out
+}
+
+/// Normalizes captured speech buffer smoothly so quiet headset/Bluetooth mics stay legible.
+pub fn normalize_speech_pcm16(samples: &[i16]) -> Vec<i16> {
+    if samples.is_empty() {
+        return Vec::new();
+    }
+    let max_abs = samples
+        .iter()
+        .map(|s| (*s as i32).abs())
+        .max()
+        .unwrap_or(0) as f32;
+    if max_abs < 80.0 {
+        return samples.to_vec();
+    }
+    let target_peak = 23_500.0f32;
+    let gain = (target_peak / max_abs).clamp(1.0, 9.0);
+    samples
+        .iter()
+        .map(|&s| {
+            let scaled = (s as f32) * gain;
+            scaled.round().clamp(-32767.0, 32767.0) as i16
+        })
+        .collect()
+}
+
+/// Returns `(wake_matched, command_remainder)` supporting both exact wake words
+/// and common Bluetooth/accented ASR variants for "Wake up Milky" / "Wake up Daddy".
+pub fn extract_wake_and_command(raw: &str, configured_wake: &str) -> (bool, String) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (false, String::new());
+    }
+
+    let cleaned_punct = trimmed
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c.is_whitespace() || c == '\'' || c == '-' {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>();
+    let tokens: Vec<String> = cleaned_punct
+        .split_whitespace()
+        .map(|t| t.to_lowercase())
+        .collect();
+    if tokens.is_empty() {
+        return (false, String::new());
+    }
+
+    let raw_words: Vec<&str> = trimmed.split_whitespace().collect();
+
+    // Check configured custom wake phrase exact token prefix first
+    let cfg_tokens: Vec<String> = configured_wake
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_lowercase())
+        .collect();
+
+    let mut patterns: Vec<Vec<&str>> = vec![
+        vec!["wake", "up", "milky"],
+        vec!["wake", "up", "milki"],
+        vec!["wake", "up", "milk"],
+        vec!["wake", "up", "daddy"],
+        vec!["wake", "up", "daddy's"],
+        vec!["hey", "wake", "up", "milky"],
+        vec!["hey", "wake", "up", "daddy"],
+    ];
+
+    let cfg_refs: Vec<String> = cfg_tokens;
+    let cfg_slice: Vec<&str> = cfg_refs.iter().map(|s| s.as_str()).collect();
+    if !cfg_slice.is_empty() {
+        patterns.insert(0, cfg_slice);
+    }
+
+    // Check start of utterance (optionally allowing leading "hey" / "ok")
+    let start_offsets = if matches!(tokens.first().map(|s| s.as_str()), Some("hey" | "ok" | "okay"))
+    {
+        vec![0usize, 1usize]
+    } else {
+        vec![0usize]
+    };
+
+    for offset in start_offsets {
+        if offset >= tokens.len() {
+            continue;
+        }
+        for pat in &patterns {
+            if tokens.len() >= offset + pat.len() {
+                let slice = &tokens[offset..offset + pat.len()];
+                if slice.iter().zip(pat.iter()).all(|(a, b)| a == b) {
+                    let drop_count = (offset + pat.len()).min(raw_words.len());
+                    let rest = raw_words[drop_count..]
+                        .join(" ")
+                        .trim_start_matches(|c: char| ",.:;!?- ".contains(c))
+                        .trim()
+                        .to_string();
+                    return (true, rest);
+                }
+            }
+        }
+    }
+
+    // Fallback check when custom configured wake word starts inside short noise artifact
+    let lower = trimmed.to_lowercase();
+    for phrase in [configured_wake.trim().to_lowercase(), "wake up milky".to_string(), "wake up daddy".to_string()] {
+        if phrase.is_empty() {
+            continue;
+        }
+        if let Some(idx) = lower.find(&phrase) {
+            if idx <= 12 {
+                let after = trimmed[idx + phrase.len()..]
+                    .trim_start_matches(|c: char| ",.:;!?- ".contains(c))
+                    .trim()
+                    .to_string();
+                return (true, after);
+            }
+        }
+    }
+
+    (false, trimmed.to_string())
+}
+
+struct SapiWorker {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    last_wake_word: String,
+}
+
+impl SapiWorker {
+    fn spawn(wake_word: &str) -> Result<Self, String> {
+        #[cfg(target_os = "windows")]
+        {
+            let script = r#"
+Add-Type -AssemblyName System.Speech
+$rec = $null
+try {
+  $rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine ([System.Globalization.CultureInfo]::GetCultureInfo('en-US'))
+} catch {
+  $rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine
+}
+$gWake = $null
+$gWakeOnly = $null
+function Load-Wake([string]$w) {
+  if ($null -ne $script:gWake) {
+    try { $rec.UnloadGrammar($script:gWake) } catch {}
+  }
+  if ($null -ne $script:gWakeOnly) {
+    try { $rec.UnloadGrammar($script:gWakeOnly) } catch {}
+  }
+  $phrases = New-Object System.Collections.Generic.List[string]
+  foreach ($p in @('Wake up Milky','Wake up Daddy',$w)) {
+    if ($p -and -not $phrases.Contains($p.Trim())) { $phrases.Add($p.Trim()) }
+  }
+  $choices = New-Object System.Speech.Recognition.Choices ($phrases.ToArray())
+  $gbCmd = New-Object System.Speech.Recognition.GrammarBuilder
+  $gbCmd.Append($choices)
+  $gbCmd.AppendDictation()
+  $g1 = New-Object System.Speech.Recognition.Grammar $gbCmd
+  $g1.Name = 'WakeCmd'
+  $rec.LoadGrammar($g1)
+  $gbOnly = New-Object System.Speech.Recognition.GrammarBuilder $choices
+  $g2 = New-Object System.Speech.Recognition.Grammar $gbOnly
+  $g2.Name = 'WakeOnly'
+  $rec.LoadGrammar($g2)
+  $script:gWake = $g1
+  $script:gWakeOnly = $g2
+}
+$cmds = New-Object System.Speech.Recognition.Choices @(
+  'what is the date and time',
+  'read the date and time',
+  'what is today date',
+  'what time is it',
+  'what day is today',
+  'tell me the date and time',
+  'show system vitals',
+  'tile windows grid',
+  'tile windows side by side',
+  'show desktop',
+  'open calculator',
+  'open notepad',
+  'open terminal',
+  'pin calculator to dock',
+  'list calendar events'
+)
+$rec.LoadGrammar((New-Object System.Speech.Recognition.Grammar (New-Object System.Speech.Recognition.GrammarBuilder $cmds)))
+$rec.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
+Load-Wake 'Wake up Milky'
+[Console]::Out.WriteLine('READY')
+[Console]::Out.Flush()
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  $parts = $line.Split('|', 3)
+  if ($parts.Length -lt 3) {
+    [Console]::Out.WriteLine('{"ok":false,"text":"","confidence":0}')
+    [Console]::Out.Flush()
+    continue
+  }
+  $w = $parts[1]
+  $wav = $parts[2]
+  if ($w -and $w.Trim().Length -gt 0) {
+    try { Load-Wake $w } catch {}
+  }
+  try {
+    $rec.SetInputToWaveFile($wav)
+    $texts = New-Object System.Collections.Generic.List[string]
+    $bestConf = 0.0
+    while ($true) {
+      $res = $rec.Recognize()
+      if ($null -eq $res) { break }
+      if ($res.Text) { $texts.Add($res.Text) }
+      if ($res.Confidence -gt $bestConf) { $bestConf = [double]$res.Confidence }
+    }
+    $rec.SetInputToNull()
+    $joined = ($texts -join ' ').Trim()
+    $payload = @{ ok = $true; text = $joined; confidence = [math]::Round($bestConf, 3) } | ConvertTo-Json -Compress
+    [Console]::Out.WriteLine($payload)
+  } catch {
+    try { $rec.SetInputToNull() } catch {}
+    [Console]::Out.WriteLine('{"ok":false,"text":"","confidence":0}')
+  }
+  [Console]::Out.Flush()
+}
+"#;
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW);
+
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| format!("Failed starting SAPI speech engine: {e}"))?;
+            let stdin = child.stdin.take().ok_or("Missing SAPI stdin")?;
+            let stdout_raw = child.stdout.take().ok_or("Missing SAPI stdout")?;
+            let mut stdout = BufReader::new(stdout_raw);
+            let mut ready = String::new();
+            let _ = stdout.read_line(&mut ready);
+            if !ready.contains("READY") {
+                let _ = child.kill();
+                return Err("SAPI worker failed to become ready".to_string());
+            }
+            Ok(Self {
+                child,
+                stdin,
+                stdout,
+                last_wake_word: wake_word.to_string(),
+            })
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = wake_word;
+            Err("Windows SAPI unsupported on non-Windows".to_string())
+        }
+    }
+
+    fn recognize_wav(&mut self, wake_word: &str, wav_path: &PathBuf) -> Result<(String, f32), String> {
+        let send_wake = if wake_word == self.last_wake_word {
+            ""
+        } else {
+            self.last_wake_word = wake_word.to_string();
+            wake_word
+        };
+        let clean_wake = send_wake.replace(['|', '\r', '\n'], " ");
+        let path_str = wav_path.to_string_lossy().replace(['|', '\r', '\n'], "");
+        writeln!(self.stdin, "RECOG|{clean_wake}|{path_str}")
+            .map_err(|e| format!("SAPI write error: {e}"))?;
+        let _ = self.stdin.flush();
+
+        let mut line = String::new();
+        let n = self
+            .stdout
+            .read_line(&mut line)
+            .map_err(|e| format!("SAPI read error: {e}"))?;
+        if n == 0 {
+            return Err("SAPI worker EOF".to_string());
+        }
+        let val: serde_json::Value =
+            serde_json::from_str(line.trim()).unwrap_or_else(|_| serde_json::json!({}));
+        let text = val
+            .get("text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let conf = val
+            .get("confidence")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0) as f32;
+        Ok((text, conf))
+    }
+}
+
+impl Drop for SapiWorker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+fn try_sidecar_transcribe_bytes(
+    sidecar_url: &str,
+    wake_word: &str,
+    wav_bytes: &[u8],
+) -> Option<String> {
+    let stripped = sidecar_url
+        .trim()
+        .strip_prefix("http://")
+        .or_else(|| sidecar_url.trim().strip_prefix("https://"))
+        .unwrap_or(sidecar_url.trim());
+    let host_port = stripped.split('/').next().unwrap_or("127.0.0.1:8765");
+    let resolved = if host_port.contains(':') {
+        host_port.to_string()
+    } else {
+        format!("{host_port}:80")
+    };
+    let addr: SocketAddr = resolved.to_socket_addrs().ok()?.next()?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(220)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(12)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(4)));
+
+    let encoded_wake: String = wake_word
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
+            b' ' => "%20".to_string(),
+            other => format!("%{other:02X}"),
+        })
+        .collect();
+
+    let header = format!(
+        "POST /stt/transcribe_bytes?wake_word={encoded_wake} HTTP/1.1\r\nHost: {resolved}\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        wav_bytes.len()
+    );
+    stream.write_all(header.as_bytes()).ok()?;
+    stream.write_all(wav_bytes).ok()?;
+    stream.flush().ok()?;
+
+    let mut raw_resp = String::new();
+    stream.read_to_string(&mut raw_resp).ok()?;
+    let (_, body) = raw_resp.split_once("\r\n\r\n")?;
+    let status_ok = raw_resp.lines().next()?.contains("200");
+    if !status_ok {
+        return None;
+    }
+    let json_val: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
+    Some(
+        json_val
+            .get("text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+    )
+}
+
+fn emit_telemetry(app: &AppHandle, ev: VoiceTelemetryEvent) {
+    let _ = app.emit_to("desktop-canvas", "milkyshell:voice-level", ev);
+}
+
+#[cfg(target_os = "windows")]
+struct OpenedWasapiCapture {
+    device_id: String,
+    device_name: String,
+    device_kind: String,
+    audio_client: IAudioClient,
+    capture_client: IAudioCaptureClient,
+    sample_rate: u32,
+    channels: usize,
+    bits_per_sample: u16,
+    is_float: bool,
+    mix_format_ptr: Option<*mut WAVEFORMATEX>,
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for OpenedWasapiCapture {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.audio_client.Stop();
+            if let Some(ptr) = self.mix_format_ptr.take() {
+                if !ptr.is_null() {
+                    CoTaskMemFree(Some(ptr as *const core::ffi::c_void));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT_GUID: GUID =
+    GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
+
+#[cfg(target_os = "windows")]
+unsafe fn open_wasapi_capture(requested_id: &str) -> Result<OpenedWasapiCapture, String> {
+    let devices = list_audio_input_devices();
+    let idx = pick_preferred_device_index(&devices, requested_id)
+        .ok_or_else(|| "No active microphone or headset audio input detected".to_string())?;
+    let dev_info = devices[idx].clone();
+
+    let enumerator: IMMDeviceEnumerator =
+        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            .map_err(|e| format!("Audio enumerator error: {e}"))?;
+    let wide_id: Vec<u16> = dev_info.id.encode_utf16().chain(std::iter::once(0)).collect();
+    let device = enumerator
+        .GetDevice(PWSTR(wide_id.as_ptr() as *mut u16))
+        .map_err(|e| format!("Audio device '{}' unavailable: {e}", dev_info.name))?;
+
+    let audio_client: IAudioClient = device
+        .Activate(CLSCTX_ALL, None)
+        .map_err(|e| format!("Failed opening audio client for '{}': {e}", dev_info.name))?;
+
+    let buffer_100ns = 10_000_000i64; // 1 second ring buffer
+    let wanted_16k = WAVEFORMATEX {
+        wFormatTag: 1, // WAVE_FORMAT_PCM
+        nChannels: 1,
+        nSamplesPerSec: TARGET_SAMPLE_RATE,
+        nAvgBytesPerSec: TARGET_SAMPLE_RATE * 2,
+        nBlockAlign: 2,
+        wBitsPerSample: 16,
+        cbSize: 0,
+    };
+
+    let mut mix_ptr: Option<*mut WAVEFORMATEX> = None;
+    let (sample_rate, channels, bits_per_sample, is_float) = if audio_client
+        .Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+            buffer_100ns,
+            0,
+            &wanted_16k,
+            None,
+        )
+        .is_ok()
+    {
+        (TARGET_SAMPLE_RATE, 1usize, 16u16, false)
+    } else {
+        let fmt_ptr = audio_client
+            .GetMixFormat()
+            .map_err(|e| format!("GetMixFormat failed: {e}"))?;
+        mix_ptr = Some(fmt_ptr);
+        let fmt = std::ptr::read_unaligned(fmt_ptr);
+        let tag = fmt.wFormatTag;
+        let is_flt = if tag == 3 {
+            true
+        } else if tag == 0xFFFE {
+            let ext = std::ptr::read_unaligned(fmt_ptr as *const WAVEFORMATEXTENSIBLE);
+            let subfmt = ext.SubFormat;
+            subfmt == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT_GUID
+        } else {
+            false
+        };
+        audio_client
+            .Initialize(AUDCLNT_SHAREMODE_SHARED, 0, buffer_100ns, 0, fmt_ptr, None)
+            .map_err(|e| format!("WASAPI shared init failed on '{}': {e}", dev_info.name))?;
+        (
+            fmt.nSamplesPerSec,
+            fmt.nChannels.max(1) as usize,
+            fmt.wBitsPerSample,
+            is_flt,
+        )
+    };
+
+    let capture_client: IAudioCaptureClient = audio_client
+        .GetService()
+        .map_err(|e| format!("IAudioCaptureClient unavailable: {e}"))?;
+    audio_client
+        .Start()
+        .map_err(|e| format!("WASAPI Start failed: {e}"))?;
+
+    Ok(OpenedWasapiCapture {
+        device_id: dev_info.id,
+        device_name: dev_info.name,
+        device_kind: dev_info.kind,
+        audio_client,
+        capture_client,
+        sample_rate,
+        channels,
+        bits_per_sample,
+        is_float,
+        mix_format_ptr: mix_ptr,
+    })
+}
+
+fn transcribe_and_dispatch(
+    runtime: &Arc<VoiceRuntime>,
+    app: &AppHandle,
+    sapi_opt: &mut Option<SapiWorker>,
+    samples: Vec<i16>,
+    device_name: &str,
+    device_kind: &str,
+    device_id: &str,
+    cfg: &VoiceListenerConfig,
+    was_ptt_or_armed: bool,
+) {
+    let normalized = normalize_speech_pcm16(&samples);
+    let wav_bytes = encode_wav_pcm16(&normalized, TARGET_SAMPLE_RATE);
+
+    emit_telemetry(
+        app,
+        VoiceTelemetryEvent {
+            state: "transcribing".to_string(),
+            rms: 0.0,
+            peak: 0.0,
+            device_id: device_id.to_string(),
+            device_name: device_name.to_string(),
+            device_kind: device_kind.to_string(),
+            engine: "Processing".to_string(),
+            error_message: None,
+        },
+    );
+
+    let (raw_text, engine, conf) =
+        if let Some(sidecar_txt) = try_sidecar_transcribe_bytes(&cfg.voice_sidecar_url, &cfg.wake_word, &wav_bytes) {
+            (sidecar_txt, "Whisper Sidecar".to_string(), 0.92)
+        } else {
+            let wav_path = std::env::temp_dir().join("milkyshell_voice_utt.wav");
+            if fs::write(&wav_path, &wav_bytes).is_err() {
+                return;
+            }
+            if sapi_opt.is_none() {
+                if let Ok(worker) = SapiWorker::spawn(&cfg.wake_word) {
+                    *sapi_opt = Some(worker);
+                }
+            }
+            let mut recognized = (String::new(), 0.0f32);
+            if let Some(worker) = sapi_opt.as_mut() {
+                match worker.recognize_wav(&cfg.wake_word, &wav_path) {
+                    Ok(res) => recognized = res,
+                    Err(_) => {
+                        *sapi_opt = None;
+                    }
+                }
+            }
+            let _ = fs::remove_file(&wav_path);
+            (recognized.0, "Windows SAPI (Native)".to_string(), recognized.1)
+        };
+
+    let clean_raw = raw_text.trim().to_string();
+    if clean_raw.is_empty() {
+        return;
+    }
+
+    let (wake_hit, remainder) = extract_wake_and_command(&clean_raw, &cfg.wake_word);
+
+    if was_ptt_or_armed {
+        let cmd_text = if wake_hit && !remainder.is_empty() {
+            remainder
+        } else {
+            clean_raw.clone()
+        };
+        if !cmd_text.is_empty() {
+            let _ = app.emit_to(
+                "desktop-canvas",
+                "milkyshell:voice-transcript",
+                VoiceTranscriptEvent {
+                    kind: "command".to_string(),
+                    text: cmd_text,
+                    raw_text: clean_raw,
+                    wake_matched: wake_hit,
+                    device_name: device_name.to_string(),
+                    engine,
+                    confidence: conf,
+                },
+            );
+        }
+        return;
+    }
+
+    if wake_hit {
+        if remainder.is_empty() {
+            runtime.arm_wake_window(Duration::from_secs(10));
+            let _ = app.emit_to(
+                "desktop-canvas",
+                "milkyshell:voice-transcript",
+                VoiceTranscriptEvent {
+                    kind: "armed".to_string(),
+                    text: String::new(),
+                    raw_text: clean_raw,
+                    wake_matched: true,
+                    device_name: device_name.to_string(),
+                    engine,
+                    confidence: conf,
+                },
+            );
+        } else {
+            let _ = app.emit_to(
+                "desktop-canvas",
+                "milkyshell:voice-transcript",
+                VoiceTranscriptEvent {
+                    kind: "command".to_string(),
+                    text: remainder,
+                    raw_text: clean_raw,
+                    wake_matched: true,
+                    device_name: device_name.to_string(),
+                    engine,
+                    confidence: conf,
+                },
+            );
+        }
+    }
+}
+
+fn run_capture_worker(runtime: Arc<VoiceRuntime>, app: AppHandle) {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (runtime, app);
+        return;
+    }
+
+    #[cfg(target_os = "windows")]
+    unsafe {
+        let com = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let mut sapi_worker: Option<SapiWorker> = None;
+
+        while !runtime.stop_signal.load(Ordering::SeqCst) {
+            let cfg = runtime
+                .config
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            if !cfg.wake_enabled && !runtime.ptt_active.load(Ordering::SeqCst) {
+                break;
+            }
+            runtime.reselect_signal.store(false, Ordering::SeqCst);
+
+            let capture = match open_wasapi_capture(&cfg.audio_input_device_id) {
+                Ok(c) => c,
+                Err(err) => {
+                    emit_telemetry(
+                        &app,
+                        VoiceTelemetryEvent {
+                            state: "error".to_string(),
+                            rms: 0.0,
+                            peak: 0.0,
+                            device_id: String::new(),
+                            device_name: "No Microphone".to_string(),
+                            device_kind: "mic".to_string(),
+                            engine: "WASAPI".to_string(),
+                            error_message: Some(err),
+                        },
+                    );
+                    thread::sleep(Duration::from_millis(1200));
+                    continue;
+                }
+            };
+
+            let mut pre_roll: VecDeque<i16> = VecDeque::with_capacity(PRE_ROLL_SAMPLES + FRAME_SAMPLES);
+            let mut utt_buf: Vec<i16> = Vec::new();
+            let mut in_speech = false;
+            let mut ptt_was_on = false;
+            let mut silence_frames = 0u32;
+            let mut onset_frames = 0u32;
+            let mut ambient_rms = 0.008f32;
+            let mut hp_prev_in = 0.0f32;
+            let mut hp_prev_out = 0.0f32;
+            let mut pending_16k: Vec<f32> = Vec::with_capacity(2048);
+            let mut last_telemetry = Instant::now();
+            let mut last_device_poll = Instant::now();
+            let mut err_streak = 0u32;
+
+            'stream_loop: while !runtime.stop_signal.load(Ordering::SeqCst) {
+                if runtime.reselect_signal.load(Ordering::SeqCst) {
+                    break 'stream_loop;
+                }
+
+                let cur_cfg = runtime
+                    .config
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                let ptt_now = runtime.ptt_active.load(Ordering::SeqCst);
+                if !cur_cfg.wake_enabled && !ptt_now && !in_speech {
+                    break 'stream_loop;
+                }
+
+                // Periodically re-check if Windows connected Bluetooth headset or wired earphones
+                if !in_speech
+                    && !ptt_now
+                    && cur_cfg.audio_input_device_id.eq_ignore_ascii_case("auto")
+                    && last_device_poll.elapsed() > Duration::from_secs(2)
+                {
+                    last_device_poll = Instant::now();
+                    let list = list_audio_input_devices();
+                    if let Some(best_idx) = pick_preferred_device_index(&list, "auto") {
+                        if list[best_idx].id != capture.device_id {
+                            break 'stream_loop;
+                        }
+                    }
+                }
+
+                // Drain WASAPI packets
+                let mut got_packet = true;
+                while got_packet {
+                    let packet_frames = match capture.capture_client.GetNextPacketSize() {
+                        Ok(n) => {
+                            err_streak = 0;
+                            n
+                        }
+                        Err(_) => {
+                            err_streak += 1;
+                            if err_streak > 4 {
+                                break 'stream_loop;
+                            }
+                            break;
+                        }
+                    };
+                    if packet_frames == 0 {
+                        got_packet = false;
+                        continue;
+                    }
+
+                    let mut data_ptr: *mut u8 = std::ptr::null_mut();
+                    let mut num_frames = 0u32;
+                    let mut flags = 0u32;
+                    if capture
+                        .capture_client
+                        .GetBuffer(&mut data_ptr, &mut num_frames, &mut flags, None, None)
+                        .is_err()
+                    {
+                        break 'stream_loop;
+                    }
+
+                    if (flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0 || data_ptr.is_null() {
+                        let silence_len =
+                            ((num_frames as f64) * (TARGET_SAMPLE_RATE as f64) / (capture.sample_rate.max(8000) as f64)).round() as usize;
+                        pending_16k.resize(pending_16k.len() + silence_len, 0.0);
+                    } else {
+                        let byte_count =
+                            (num_frames as usize) * capture.channels * ((capture.bits_per_sample / 8) as usize);
+                        let raw_slice = std::slice::from_raw_parts(data_ptr, byte_count);
+                        let mono = convert_frames_to_mono_f32(
+                            raw_slice,
+                            num_frames as usize,
+                            capture.channels,
+                            capture.bits_per_sample,
+                            capture.is_float,
+                        );
+                        let resampled = resample_mono_to_16k(&mono, capture.sample_rate);
+                        pending_16k.extend_from_slice(&resampled);
+                    }
+                    let _ = capture.capture_client.ReleaseBuffer(num_frames);
+                }
+
+                // Handle manual PTT start/stop transitions
+                if ptt_now && !ptt_was_on {
+                    ptt_was_on = true;
+                    in_speech = true;
+                    silence_frames = 0;
+                    utt_buf.clear();
+                    for &s in &pre_roll {
+                        utt_buf.push(s);
+                    }
+                } else if !ptt_now && ptt_was_on {
+                    ptt_was_on = false;
+                    in_speech = false;
+                    if utt_buf.len() >= MIN_UTTERANCE_SAMPLES / 2 {
+                        let captured = std::mem::take(&mut utt_buf);
+                        transcribe_and_dispatch(
+                            &runtime,
+                            &app,
+                            &mut sapi_worker,
+                            captured,
+                            &capture.device_name,
+                            &capture.device_kind,
+                            &capture.device_id,
+                            &cur_cfg,
+                            true,
+                        );
+                    }
+                    utt_buf.clear();
+                }
+
+                // Process 20ms frames at 16kHz
+                let gain = cur_cfg.mic_gain.clamp(0.5, 4.0);
+                while pending_16k.len() >= FRAME_SAMPLES {
+                    let frame: Vec<f32> = pending_16k.drain(..FRAME_SAMPLES).collect();
+                    let mut frame_i16 = Vec::with_capacity(FRAME_SAMPLES);
+                    let mut sum_sq = 0.0f32;
+                    let mut max_peak = 0.0f32;
+
+                    for raw_x in frame {
+                        // Gentle 65 Hz high-pass filter to remove hum & wind rumble
+                        let hp = raw_x - hp_prev_in + 0.974 * hp_prev_out;
+                        hp_prev_in = raw_x;
+                        hp_prev_out = hp;
+                        let g = (hp * gain).clamp(-1.0, 1.0);
+                        sum_sq += g * g;
+                        if g.abs() > max_peak {
+                            max_peak = g.abs();
+                        }
+                        frame_i16.push((g * 32767.0).round() as i16);
+                    }
+
+                    let rms = (sum_sq / (FRAME_SAMPLES as f32)).sqrt();
+                    let gated = runtime.is_tts_gated();
+
+                    // Maintain rolling pre-roll ring buffer
+                    for &s in &frame_i16 {
+                        if pre_roll.len() >= PRE_ROLL_SAMPLES {
+                            pre_roll.pop_front();
+                        }
+                        pre_roll.push_back(s);
+                    }
+
+                    if gated && !ptt_now {
+                        if in_speech {
+                            in_speech = false;
+                            utt_buf.clear();
+                        }
+                        onset_frames = 0;
+                        continue;
+                    }
+
+                    let thresh = (ambient_rms * 2.55).clamp(0.011, 0.12);
+                    let is_voiced = rms > thresh;
+
+                    if ptt_now {
+                        utt_buf.extend_from_slice(&frame_i16);
+                        if utt_buf.len() >= MAX_UTTERANCE_SAMPLES {
+                            runtime.ptt_active.store(false, Ordering::SeqCst);
+                        }
+                    } else if !in_speech {
+                        if !is_voiced {
+                            ambient_rms = (ambient_rms * 0.96 + rms * 0.04).clamp(0.002, 0.045);
+                            onset_frames = 0;
+                        } else {
+                            onset_frames += 1;
+                            if onset_frames >= 2 {
+                                in_speech = true;
+                                onset_frames = 0;
+                                silence_frames = 0;
+                                utt_buf.clear();
+                                for &s in &pre_roll {
+                                    utt_buf.push(s);
+                                }
+                            }
+                        }
+                    } else {
+                        utt_buf.extend_from_slice(&frame_i16);
+                        if is_voiced {
+                            silence_frames = 0;
+                        } else {
+                            silence_frames += 1;
+                        }
+
+                        let end_pause_frames = if runtime.is_armed_active() { 45 } else { 32 }; // 900ms armed, 640ms wake
+                        if silence_frames >= end_pause_frames || utt_buf.len() >= MAX_UTTERANCE_SAMPLES {
+                            in_speech = false;
+                            silence_frames = 0;
+                            if utt_buf.len() >= MIN_UTTERANCE_SAMPLES {
+                                let captured = std::mem::take(&mut utt_buf);
+                                let armed_used = runtime.take_armed_active();
+                                transcribe_and_dispatch(
+                                    &runtime,
+                                    &app,
+                                    &mut sapi_worker,
+                                    captured,
+                                    &capture.device_name,
+                                    &capture.device_kind,
+                                    &capture.device_id,
+                                    &cur_cfg,
+                                    armed_used,
+                                );
+                            } else {
+                                utt_buf.clear();
+                            }
+                        }
+                    }
+
+                    if last_telemetry.elapsed() >= Duration::from_millis(95) {
+                        last_telemetry = Instant::now();
+                        let state = if ptt_now {
+                            "ptt"
+                        } else if runtime.is_armed_active() {
+                            "armed"
+                        } else if in_speech {
+                            "speech"
+                        } else {
+                            "listening"
+                        };
+                        emit_telemetry(
+                            &app,
+                            VoiceTelemetryEvent {
+                                state: state.to_string(),
+                                rms: (rms * 3.5).min(1.0),
+                                peak: max_peak,
+                                device_id: capture.device_id.clone(),
+                                device_name: capture.device_name.clone(),
+                                device_kind: capture.device_kind.clone(),
+                                engine: "Windows WASAPI".to_string(),
+                                error_message: None,
+                            },
+                        );
+                    }
+                }
+
+                thread::sleep(Duration::from_millis(18));
+            }
+        }
+
+        emit_telemetry(
+            &app,
+            VoiceTelemetryEvent {
+                state: "idle".to_string(),
+                rms: 0.0,
+                peak: 0.0,
+                device_id: String::new(),
+                device_name: "Paused".to_string(),
+                device_kind: "mic".to_string(),
+                engine: "WASAPI".to_string(),
+                error_message: None,
+            },
+        );
+        if com.is_ok() {
+            CoUninitialize();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_bluetooth_headsets_wired_earphones_and_drivers() {
+        assert_eq!(
+            classify_audio_device_kind("Headset (AirPods Pro Hands-Free AG Audio)"),
+            "bluetooth"
+        );
+        assert_eq!(
+            classify_audio_device_kind("Microphone (Realtek(R) Audio)"),
+            "headset"
+        );
+        assert_eq!(
+            classify_audio_device_kind("Microphone Array (Realtek(R) Audio)"),
+            "driver"
+        );
+        assert_eq!(
+            classify_audio_device_kind("AI Noise-cancelling Input (ASUS Utility)"),
+            "driver"
+        );
+        assert_eq!(
+            classify_audio_device_kind("Microphone (Maono AI Microphone USB)"),
+            "usb"
+        );
+    }
+
+    #[test]
+    fn auto_prefers_bluetooth_or_headset_over_system_driver() {
+        let devs = vec![
+            AudioInputDeviceInfo {
+                id: "drv-1".to_string(),
+                name: "AI Noise-cancelling Input (ASUS Utility)".to_string(),
+                kind: "driver".to_string(),
+                is_default_console: true,
+                is_default_communications: false,
+                is_recommended: false,
+            },
+            AudioInputDeviceInfo {
+                id: "bt-1".to_string(),
+                name: "Headset (Boat Nirvana Hands-Free AG Audio)".to_string(),
+                kind: "bluetooth".to_string(),
+                is_default_console: false,
+                is_default_communications: true,
+                is_recommended: false,
+            },
+        ];
+        assert_eq!(pick_preferred_device_index(&devs, "auto"), Some(1));
+        assert_eq!(pick_preferred_device_index(&devs, "drv-1"), Some(0));
+        assert_eq!(pick_preferred_device_index(&devs, "unplugged-id"), Some(1));
+    }
+
+    #[test]
+    fn converts_and_resamples_stereo_float_audio_with_silent_right_channel() {
+        // 4 stereo float32 frames: L has 0.5 signal, R is silent 0.0 -> must preserve 0.5 signal
+        let mut bytes = Vec::new();
+        for _ in 0..4 {
+            bytes.extend_from_slice(&0.5f32.to_le_bytes());
+            bytes.extend_from_slice(&0.0f32.to_le_bytes());
+        }
+        let mono = convert_frames_to_mono_f32(&bytes, 4, 2, 32, true);
+        assert_eq!(mono.len(), 4);
+        assert!((mono[0] - 0.5).abs() < 0.01);
+
+        let resampled = resample_mono_to_16k(&vec![0.25f32; 480], 48_000);
+        assert_eq!(resampled.len(), 160);
+    }
+
+    #[test]
+    fn encodes_valid_pcm16_wav_header() {
+        let wav = encode_wav_pcm16(&[0, 1000, -1000], 16_000);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(wav.len(), 44 + 6);
+    }
+
+    #[test]
+    fn wake_matcher_handles_commands_armed_and_phonetic_slips() {
+        assert_eq!(
+            extract_wake_and_command("Wake up Milky, what is the date and time", "Wake up Milky"),
+            (true, "what is the date and time".to_string())
+        );
+        assert_eq!(
+            extract_wake_and_command("Wake up Milky", "Wake up Milky"),
+            (true, "".to_string())
+        );
+        assert_eq!(
+            extract_wake_and_command("wake up milki open calculator", "Wake up Milky"),
+            (true, "open calculator".to_string())
+        );
+        assert_eq!(
+            extract_wake_and_command("Wake up Daddy, pin notepad", "Wake up Daddy"),
+            (true, "pin notepad".to_string())
+        );
+        assert_eq!(
+            extract_wake_and_command("just random youtube audio", "Wake up Milky"),
+            (false, "just random youtube audio".to_string())
+        );
+    }
+
+    #[test]
+    fn enumerates_windows_audio_devices_cleanly() {
+        let devs = list_audio_input_devices();
+        for d in &devs {
+            assert!(!d.id.is_empty());
+            assert!(!d.name.is_empty());
+        }
+    }
+}
