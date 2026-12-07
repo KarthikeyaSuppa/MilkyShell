@@ -3,6 +3,8 @@ mod assistant;
 mod media;
 mod state;
 mod system;
+mod updater;
+mod voice;
 mod windows_mgr;
 
 use apps::{
@@ -30,10 +32,14 @@ use std::sync::{
 use std::thread;
 use std::time::Duration;
 use system::{
-    fetch_system_status, perform_power_action, send_win_cast_shortcut, set_master_volume,
-    set_monitor_brightness, toggle_bluetooth_radio, toggle_master_mute, toggle_wifi_radio,
-    SystemStatusInfo,
+    fetch_system_status, perform_power_action, read_local_datetime, send_win_cast_shortcut,
+    set_master_volume, set_monitor_brightness, toggle_bluetooth_radio, toggle_master_mute,
+    toggle_wifi_radio, LocalDateTimeInfo, SystemStatusInfo,
 };
+use updater::{
+    check_latest_release, current_app_version, download_and_launch_installer, UpdateCheckResult,
+};
+use voice::{list_audio_input_devices, AudioInputDeviceInfo, VoiceListenerConfig, VoiceRuntime};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
@@ -166,9 +172,10 @@ fn assert_window_bottom(window: &WebviewWindow) {
     }
 }
 
-struct ShellCleanupGuard;
+struct ShellCleanupGuard(Arc<VoiceRuntime>);
 impl Drop for ShellCleanupGuard {
     fn drop(&mut self) {
+        self.0.stop();
         stop_alt_tab_hook();
         set_native_taskbar_visible(true);
     }
@@ -270,7 +277,8 @@ fn restore_native_taskbar() {
 }
 
 #[tauri::command]
-fn quit_milkyshell(app: tauri::AppHandle) {
+fn quit_milkyshell(app: tauri::AppHandle, voice: tauri::State<'_, Arc<VoiceRuntime>>) {
+    voice.stop();
     stop_alt_tab_hook();
     set_native_taskbar_visible(true);
     app.exit(0);
@@ -647,6 +655,76 @@ fn export_assistant_training_cmd() -> Result<TrainingExportResult, String> {
     export_phase8_training_jsonl()
 }
 
+#[tauri::command]
+fn get_local_datetime() -> LocalDateTimeInfo {
+    read_local_datetime()
+}
+
+#[tauri::command]
+async fn list_audio_inputs_cmd() -> Result<Vec<AudioInputDeviceInfo>, String> {
+    tauri::async_runtime::spawn_blocking(list_audio_input_devices)
+        .await
+        .map_err(|e| format!("Audio enumeration error: {e}"))
+}
+
+#[tauri::command]
+fn configure_voice_listener_cmd(
+    app: tauri::AppHandle,
+    voice: tauri::State<'_, Arc<VoiceRuntime>>,
+    config: VoiceListenerConfig,
+) {
+    voice.inner().configure(&app, config);
+}
+
+#[tauri::command]
+fn set_voice_ptt_cmd(
+    app: tauri::AppHandle,
+    voice: tauri::State<'_, Arc<VoiceRuntime>>,
+    active: bool,
+) {
+    voice.inner().set_ptt(&app, active);
+}
+
+#[tauri::command]
+fn set_voice_tts_speaking_cmd(voice: tauri::State<'_, Arc<VoiceRuntime>>, speaking: bool) {
+    voice.set_tts_speaking(speaking);
+}
+
+#[tauri::command]
+fn get_app_version_cmd() -> String {
+    current_app_version()
+}
+
+#[tauri::command]
+async fn check_for_app_update_cmd() -> Result<UpdateCheckResult, String> {
+    tauri::async_runtime::spawn_blocking(check_latest_release)
+        .await
+        .map_err(|e| format!("Update check error: {e}"))
+}
+
+#[tauri::command]
+async fn download_and_install_update_cmd(
+    app: tauri::AppHandle,
+    voice: tauri::State<'_, Arc<VoiceRuntime>>,
+    download_url: String,
+    asset_name: String,
+) -> Result<String, String> {
+    let msg = tauri::async_runtime::spawn_blocking(move || {
+        download_and_launch_installer(&download_url, &asset_name)
+    })
+    .await
+    .map_err(|e| format!("Update download task error: {e}"))??;
+
+    voice.stop();
+    stop_alt_tab_hook();
+    set_native_taskbar_visible(true);
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(650));
+        app.exit(0);
+    });
+    Ok(msg)
+}
+
 fn reload_shell_windows(app: &tauri::AppHandle, runtime: &OverlayRuntime) {
     runtime.boot_complete.store(false, Ordering::Relaxed);
     if let Ok(mut guard) = runtime.interactive_rects.lock() {
@@ -741,12 +819,17 @@ pub fn run() {
         default_panic(info);
     }));
 
-    let _guard = ShellCleanupGuard;
+    let voice_runtime = Arc::new(VoiceRuntime::new());
+    let _guard = ShellCleanupGuard(Arc::clone(&voice_runtime));
     let runtime = Arc::new(OverlayRuntime::new());
     let runtime_for_setup = Arc::clone(&runtime);
+    let voice_for_tray = Arc::clone(&voice_runtime);
+    let voice_for_shortcut = Arc::clone(&voice_runtime);
+    let voice_for_destroy = Arc::clone(&voice_runtime);
 
     tauri::Builder::default()
         .manage(runtime)
+        .manage(voice_runtime)
         .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {}))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
@@ -809,6 +892,7 @@ pub fn run() {
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "reload" => reload_shell_windows(app, &runtime_for_tray),
                     "quit" => {
+                        voice_for_tray.stop();
                         stop_alt_tab_hook();
                         set_native_taskbar_visible(true);
                         app.exit(0);
@@ -829,8 +913,9 @@ pub fn run() {
 
             let _ = app
                 .global_shortcut()
-                .on_shortcut(quit_shortcut, |app, _shortcut, event| {
+                .on_shortcut(quit_shortcut, move |app, _shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
+                        voice_for_shortcut.stop();
                         stop_alt_tab_hook();
                         set_native_taskbar_visible(true);
                         app.exit(0);
@@ -858,8 +943,9 @@ pub fn run() {
 
             Ok(())
         })
-        .on_window_event(|_window, event| {
+        .on_window_event(move |_window, event| {
             if let WindowEvent::Destroyed = event {
+                voice_for_destroy.stop();
                 stop_alt_tab_hook();
                 set_native_taskbar_visible(true);
             }
@@ -912,7 +998,15 @@ pub fn run() {
             unload_ollama_models_cmd,
             pull_ollama_model_cmd,
             assistant_ollama_chat_cmd,
-            export_assistant_training_cmd
+            export_assistant_training_cmd,
+            get_local_datetime,
+            list_audio_inputs_cmd,
+            configure_voice_listener_cmd,
+            set_voice_ptt_cmd,
+            set_voice_tts_speaking_cmd,
+            get_app_version_cmd,
+            check_for_app_update_cmd,
+            download_and_install_update_cmd
         ])
         .run(tauri::generate_context!())
         .expect("error while running MilkyShell");

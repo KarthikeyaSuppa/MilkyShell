@@ -26,7 +26,10 @@ import {
   X,
 } from "lucide-react";
 import {
+  checkForAppUpdate,
+  downloadAndInstallUpdate,
   extractExeIcon,
+  getAppVersion,
   getAutostartEnabled,
   launchTarget,
   listInstalledApps,
@@ -35,7 +38,7 @@ import {
   restoreNativeTaskbar,
   setAutostartEnabled,
 } from "../lib/tauri";
-import { DockAppItem, InstalledAppInfo } from "../types/shell";
+import { DockAppItem, InstalledAppInfo, UpdateCheckResult } from "../types/shell";
 import { AppGlyph } from "./AppGlyph";
 import { PowerMenuList } from "./PowerMenuList";
 
@@ -92,6 +95,9 @@ export function StartMenuPopover({
   const [powerOpen, setPowerOpen] = useState(false);
   const [autostart, setAutostart] = useState(false);
   const [autostartBusy, setAutostartBusy] = useState(false);
+  const [appVer, setAppVer] = useState("2.1.0");
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -109,6 +115,9 @@ export function StartMenuPopover({
 
     void getAutostartEnabled().then((enabled) => {
       if (!cancelled) setAutostart(enabled);
+    });
+    void getAppVersion().then((v) => {
+      if (!cancelled) setAppVer(v);
     });
 
     return () => {
@@ -675,6 +684,91 @@ export function StartMenuPopover({
               </span>
               <ExternalLink size={11} opacity={0.55} />
             </button>
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+              padding: "9px 12px",
+              borderRadius: 14,
+              background: "rgba(255,255,255,0.08)",
+              border: "1px solid rgba(255,255,255,0.16)",
+            }}
+          >
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 680 }}>
+                MilkyShell v{appVer}
+              </div>
+              <div
+                style={{
+                  fontSize: 10.5,
+                  color: "rgba(255,255,255,0.62)",
+                  marginTop: 1,
+                }}
+              >
+                {updateInfo
+                  ? updateInfo.error
+                    ? updateInfo.error
+                    : updateInfo.updateAvailable
+                      ? `Update v${updateInfo.latestVersion} available`
+                      : `Up to date (latest v${updateInfo.latestVersion})`
+                  : "Check GitHub Releases for newer builds"}
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                type="button"
+                disabled={checkingUpdate}
+                onClick={() => {
+                  setCheckingUpdate(true);
+                  void checkForAppUpdate()
+                    .then((res) => setUpdateInfo(res))
+                    .finally(() => setCheckingUpdate(false));
+                }}
+                style={{
+                  border: "1px solid rgba(255,255,255,0.22)",
+                  background: "rgba(255,255,255,0.12)",
+                  color: "#ffffff",
+                  borderRadius: 999,
+                  padding: "4px 10px",
+                  fontSize: 11,
+                  fontWeight: 620,
+                  cursor: "pointer",
+                }}
+              >
+                {checkingUpdate ? "Checking..." : "Check Updates"}
+              </button>
+              {updateInfo?.updateAvailable &&
+                updateInfo.downloadUrl &&
+                updateInfo.assetName && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (updateInfo.downloadUrl && updateInfo.assetName) {
+                        void downloadAndInstallUpdate(
+                          updateInfo.downloadUrl,
+                          updateInfo.assetName
+                        );
+                      }
+                    }}
+                    style={{
+                      border: "1px solid rgba(56, 189, 248, 0.55)",
+                      background: "rgba(56, 189, 248, 0.28)",
+                      color: "#ffffff",
+                      borderRadius: 999,
+                      padding: "4px 10px",
+                      fontSize: 11,
+                      fontWeight: 680,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Install v{updateInfo.latestVersion}
+                  </button>
+                )}
+            </div>
           </div>
 
           <div

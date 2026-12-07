@@ -29,6 +29,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_audio_input_id() -> String {
+    "auto".to_string()
+}
+
+fn default_mic_gain() -> f32 {
+    1.5
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantConfig {
@@ -43,6 +51,12 @@ pub struct AssistantConfig {
     pub wake_word: String,
     #[serde(default = "default_true")]
     pub wake_enabled: bool,
+    #[serde(default = "default_audio_input_id")]
+    pub audio_input_device_id: String,
+    #[serde(default = "default_mic_gain")]
+    pub mic_gain: f32,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
     pub safety_mode: String, // "allowlist" | "strict"
     pub allowlisted_apps: Vec<String>,
     #[serde(default)]
@@ -62,6 +76,9 @@ impl Default for AssistantConfig {
             speak_replies: false,
             wake_word: default_wake_word(),
             wake_enabled: true,
+            audio_input_device_id: default_audio_input_id(),
+            mic_gain: default_mic_gain(),
+            auto_check_updates: true,
             safety_mode: "allowlist".to_string(),
             allowlisted_apps: vec![
                 "explorer.exe".to_string(),

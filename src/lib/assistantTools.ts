@@ -16,7 +16,9 @@ import {
   closeWindowByHwnd,
   extractExeIcon,
   focusWindowStrict,
+  formatLocalIsoDateFromDate,
   getHardwareVitals,
+  getLocalDateTime,
   getSystemStatus,
   launchTarget,
   listBackgroundProcesses,
@@ -554,6 +556,17 @@ export function buildSystemContextPrompt(
   runtimeStatus: AssistantRuntimeStatus | null
 ): string {
   const now = new Date();
+  const isoLocal = formatLocalIsoDateFromDate(now);
+  const fullLocal = now.toLocaleString("en-US", {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
+  const weekdayLong = now.toLocaleDateString("en-US", { weekday: "long" });
   const hw = runtimeStatus?.hardware;
   const hwLine = hw
     ? `RAM ${Math.round(hw.ramUsedMb / 1024)}/${Math.round(hw.ramTotalMb / 1024)}GB, GPU ${hw.gpuName} (${hw.vramUsedMb}/${hw.vramTotalMb}MB VRAM)`
@@ -561,7 +574,7 @@ export function buildSystemContextPrompt(
 
   return [
     config.customSystemPrompt,
-    `Current Time: ${now.toLocaleString()}.`,
+    `Current Local DateTime: ${fullLocal} (ISO Date: ${isoLocal}, Weekday: ${weekdayLong}). Always treat THIS as today's real date and ignore any older dates from earlier messages.`,
     `Mode: ${config.mode} | Wallpaper: ${shellState.wallpaperPreset} | Global Opacity: ${shellState.globalWidgetOpacity}%.`,
     `Notes: ${shellState.notes.length}, Reminders: ${shellState.reminders.length}, Web Shortcuts: ${shellState.httpShortcuts.length}.`,
     `System: ${hwLine}.`,
@@ -637,24 +650,44 @@ export interface ToolExecutionOutcome {
 }
 
 function formatLocalIsoDate(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
+  return formatLocalIsoDateFromDate(d);
 }
+
+const WEEKDAY_NAMES = [
+  "sunday",
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "friday",
+  "saturday",
+];
 
 export function normalizeDateIsoInput(rawDate?: unknown): string {
   const s = String(rawDate ?? "").trim();
+  const lower = s.toLowerCase();
   const now = new Date();
-  if (!s || s.toLowerCase() === "today") {
+  if (!lower || lower === "today") {
     return formatLocalIsoDate(now);
   }
-  if (s.toLowerCase() === "tomorrow") {
+  if (lower === "tomorrow") {
     const tom = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
     return formatLocalIsoDate(tom);
   }
+  if (lower === "yesterday") {
+    const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    return formatLocalIsoDate(yest);
+  }
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
     return s;
+  }
+  const cleanWd = lower.replace(/^next\s+/, "");
+  const wdIdx = WEEKDAY_NAMES.indexOf(cleanWd);
+  if (wdIdx !== -1) {
+    let delta = (wdIdx - now.getDay() + 7) % 7;
+    if (delta === 0) delta = 7;
+    const nextDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() + delta);
+    return formatLocalIsoDate(nextDay);
   }
   const parsed = new Date(s);
   if (!Number.isNaN(parsed.getTime())) {
@@ -668,18 +701,36 @@ export function stripWakeWordPrefix(raw: string, configuredWakeWord?: string): s
   const candidates = [
     configuredWakeWord?.trim(),
     "wake up milky",
+    "wake up milki",
+    "wake up milk",
     "wake up daddy",
+    "wake up daddy's",
   ].filter((x): x is string => Boolean(x && x.length > 0));
 
   for (const phrase of candidates) {
     const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const re = new RegExp(`^${escaped}[\\s,.:;!?-]*`, "i");
+    const re = new RegExp(`^(?:(?:hey|ok|okay)\\s+)?${escaped}[\\s,.:;!?-]*`, "i");
     if (re.test(trimmed)) {
-      const stripped = trimmed.replace(re, "").trim();
-      if (stripped.length > 0) return stripped;
+      return trimmed.replace(re, "").trim();
     }
   }
   return trimmed;
+}
+
+export function isAuthoritativeDateTimeQuestion(rawInput: string): boolean {
+  const lower = rawInput.trim().toLowerCase();
+  if (!lower) return false;
+  if (/\b(remind|reminder|event|meeting|schedule|note|create|add|edit|modify|delete|remove|open|pin)\b/.test(lower)) {
+    return false;
+  }
+  return (
+    /^(what(?:'s| is)?\s+(?:the\s+)?(?:current\s+)?(?:today(?:'s)?\s+)?(?:date(?:\s+and\s+time)?|time(?:\s+and\s+date)?|day(?:\s+is\s+(?:it|today))?))\??$/.test(
+      lower
+    ) ||
+    /\b(what time is it|what is the time|what's the time|current time|time right now|what is today's date|what's today's date|what date is it|what is the date|what's the date|what day is it|what day is today|read(?:\s+the)?\s+date(?:\s+and\s+time)?|read(?:\s+the)?\s+time|tell me(?:\s+the)?\s+date(?:\s+and\s+time)?|tell me(?:\s+the)?\s+time|date and time|time and date|date today|today's date)\b/.test(
+      lower
+    )
+  );
 }
 
 function clampPct(n: unknown, fallback = 50): number {
@@ -695,16 +746,8 @@ export async function executeApprovedTool(
 ): Promise<ToolExecutionOutcome> {
   switch (toolName) {
     case "get_time_and_date": {
-      const now = new Date();
-      const str = now.toLocaleString([], {
-        weekday: "short",
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      });
-      return { ok: true, summary: str, data: { nowIso: now.toISOString(), display: str } };
+      const dt = await getLocalDateTime();
+      return { ok: true, summary: dt.spokenSummary, data: dt };
     }
 
     case "get_system_vitals": {
@@ -1431,11 +1474,12 @@ export function tryParseDirectToolPlan(
     }
     if (lc === "note" && argStr) {
       const [title, ...body] = argStr.split("|");
+      const normalizedBody = body.join("|").replace(/\\n/g, "\n").trim();
       return {
         toolName: "create_sticky_note",
         arguments: {
           title: (title ?? "Quick Note").trim(),
-          content: body.join("|").trim() || (title ?? "").trim(),
+          content: normalizedBody || (title ?? "").trim(),
           pin: true,
         },
       };
@@ -1587,7 +1631,7 @@ export function tryParseDirectToolPlan(
   if (/\b(ram|vram|gpu|memory|cpu|vitals|battery|status)\b/.test(lower)) {
     return { toolName: "get_system_vitals", arguments: {} };
   }
-  if (/\b(what time|current time|date today|day is it)\b/.test(lower)) {
+  if (isAuthoritativeDateTimeQuestion(lower)) {
     return { toolName: "get_time_and_date", arguments: {} };
   }
   if (/\btile\b/.test(lower)) {

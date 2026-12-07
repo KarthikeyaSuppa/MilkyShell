@@ -1106,6 +1106,9 @@ export function DesktopCanvas() {
             streamingText={assistant.streamingText}
             activeToolLabel={assistant.activeToolLabel}
             pullProgressLabel={assistant.pullProgressLabel}
+            audioDevices={assistant.audioDevices}
+            voiceTelemetry={assistant.voiceTelemetry}
+            pttActive={assistant.pttActive}
             bgOpacity={resolveWidgetBgOpacity(shellState, "assistant")}
             isSelectedForTransparency={selectedWidget === "assistant"}
             onSelectForTransparency={() => handleSelectWidget("assistant")}
@@ -1116,6 +1119,8 @@ export function DesktopCanvas() {
             onUpdateConfig={assistant.updateConfig}
             onToggleToolConfirm={assistant.toggleToolConfirm}
             onRefreshStatus={assistant.refreshStatus}
+            onRefreshAudioDevices={assistant.refreshAudioDevices}
+            onTogglePtt={assistant.togglePushToTalk}
             onStartOllama={assistant.startOllama}
             onUnloadVram={assistant.unloadVram}
             onPullModel={assistant.pullModel}
@@ -1194,10 +1199,18 @@ export function DesktopCanvas() {
               toolLogs={assistant.toolLogs}
               runtimeStatus={assistant.runtimeStatus}
               pullProgressLabel={assistant.pullProgressLabel}
+              audioDevices={assistant.audioDevices}
+              voiceTelemetry={assistant.voiceTelemetry}
+              appVersion={assistant.appVersion}
+              updateInfo={assistant.updateInfo}
+              updateStatusMsg={assistant.updateStatusMsg}
               onClose={() => setAssistantModalTab(null)}
               onUpdateConfig={assistant.updateConfig}
               onSetMode={assistant.setMode}
               onRefreshStatus={assistant.refreshStatus}
+              onRefreshAudioDevices={assistant.refreshAudioDevices}
+              onCheckUpdates={assistant.checkUpdates}
+              onInstallUpdate={assistant.installLatestUpdate}
               onStartOllama={assistant.startOllama}
               onUnloadVram={assistant.unloadVram}
               onPullModel={assistant.pullModel}
