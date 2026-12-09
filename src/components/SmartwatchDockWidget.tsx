@@ -21,6 +21,7 @@ import {
   deleteCustomWidget,
   deleteSpaceDock,
   generateWidgetHtml,
+  getOfflineWidgetStarter,
   launchTarget,
   listCustomWidgets,
   listSpaceDocks,
@@ -380,6 +381,33 @@ export function SmartwatchDockWidget({
     }
   };
 
+  const handleUseOfflineStarter = async () => {
+    const prompt = promptBody.trim() || promptTitle.trim() || "hydration tracker";
+    setGenerating(true);
+    setBuilderError(null);
+    try {
+      const res = await getOfflineWidgetStarter(prompt, templateHint);
+      const title =
+        promptTitle.trim() || promptBody.trim().split(/\s+/).slice(0, 3).join(" ") || "Tracker";
+      setPendingSave({
+        id: editingWidgetId ?? `sw-${Date.now()}`,
+        title,
+        prompt,
+        htmlCode: res.htmlCode,
+        slotSpan: promptSpan,
+        redactedCount: res.redactedSecretsCount,
+        modelUsed: `${res.modelUsed} (Offline Verified Starter)`,
+      });
+      setBuilderOpen(false);
+      setEditingWidgetId(null);
+      setEditingExistingHtml(undefined);
+    } catch (err) {
+      setBuilderError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setGenerating(false);
+    }
+  };
+
   const confirmSaveWidget = async () => {
     if (!pendingSave) return;
     const updated = await saveCustomWidget({
@@ -696,11 +724,11 @@ export function SmartwatchDockWidget({
                   title="RAG Coding Template Guide"
                   style={darkInputStyle}
                 >
-                  <option value="auto">RAG: Auto</option>
-                  <option value="hydration">RAG: Bottle/Gauge</option>
-                  <option value="timer">RAG: Timer</option>
-                  <option value="counter">RAG: Nothing Counter</option>
-                  <option value="blank">No Template</option>
+                  <option value="auto">Template: Auto (RAG)</option>
+                  <option value="hydration">Starter: Water Bottle</option>
+                  <option value="timer">Starter: Focus Timer</option>
+                  <option value="counter">Starter: Nothing Counter</option>
+                  <option value="blank">Raw Prompt (No Starter)</option>
                 </select>
               </div>
               {editingWidgetId && (
@@ -718,7 +746,22 @@ export function SmartwatchDockWidget({
               {builderError && (
                 <div style={{ fontSize: 10.5, color: "#fca5a5" }}>{builderError}</div>
               )}
-              <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+              <div style={{ display: "flex", gap: 6, justifyContent: "flex-end", flexWrap: "wrap" }}>
+                {builderError && (
+                  <button
+                    type="button"
+                    disabled={generating}
+                    onClick={handleUseOfflineStarter}
+                    style={{
+                      ...miniPillBtn,
+                      background: "rgba(52, 211, 153, 0.22)",
+                      borderColor: "rgba(110, 231, 183, 0.45)",
+                      color: "#a7f3d0",
+                    }}
+                  >
+                    Use Offline Starter
+                  </button>
+                )}
                 <button type="button" onClick={() => setBuilderOpen(false)} style={miniPillBtn}>
                   Cancel
                 </button>

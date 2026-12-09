@@ -1677,11 +1677,19 @@ pub fn run_windows_https_json(request_envelope_json: &str) -> Result<serde_json:
     #[cfg(target_os = "windows")]
     {
         let script = r#"
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+try {
+  [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12 -bor [System.Net.SecurityProtocolType]12288
+} catch {
+  [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+}
 Add-Type -AssemblyName System.Net.Http
 $raw = [Console]::In.ReadToEnd()
 $reqObj = $raw | ConvertFrom-Json
 $client = New-Object System.Net.Http.HttpClient
 $client.Timeout = [TimeSpan]::FromSeconds(45)
+$client.DefaultRequestHeaders.UserAgent.ParseAdd("MilkyShell/3.0.2")
 $method = if ($reqObj.method) { [System.Net.Http.HttpMethod]::new($reqObj.method) } else { [System.Net.Http.HttpMethod]::Post }
 $msg = New-Object System.Net.Http.HttpRequestMessage($method, $reqObj.endpoint)
 if ($reqObj.apiKey) {
@@ -1696,7 +1704,16 @@ try {
   $out = @{ status = [int]$resp.StatusCode; body = $text } | ConvertTo-Json -Compress
   [Console]::Out.WriteLine($out)
 } catch {
-  $err = @{ status = 0; error = $_.Exception.Message } | ConvertTo-Json -Compress
+  $msgs = New-Object System.Collections.Generic.List[string]
+  $e = $_.Exception
+  while ($null -ne $e) {
+    if ($e.Message -and ($e.Message -notmatch '^Exception calling "GetResult"')) {
+      [void]$msgs.Add($e.Message.Trim())
+    }
+    $e = $e.InnerException
+  }
+  $detail = if ($msgs.Count -gt 0) { ($msgs | Select-Object -Unique) -join " -> " } else { $_.Exception.Message }
+  $err = @{ status = 0; error = $detail } | ConvertTo-Json -Compress
   [Console]::Out.WriteLine($err)
 }
 "#;
@@ -1869,77 +1886,14 @@ fn normalize_widget_html(extracted: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// Hybrid Router for Vibe-Coded Smartwatch Dock widgets:
-/// Checks Hybrid Data-Zone rule (rejects sending personal local notes/mail),
-/// runs the Rust Regex Secret Scanner BEFORE cloud inference, routes to the configured
-/// Coding API (Gemini/OpenRouter/Cerebras/Mistral/Groq), and falls back to local Ollama
-/// if no cloud coding key is configured.
-pub fn generate_sandboxed_widget_html(
+fn generate_widget_via_ollama(
     config: &AssistantConfig,
-    user_prompt: &str,
-    existing_html: Option<&str>,
-    slot_span: u8,
-    template_hint: Option<&str>,
+    system_prompt: &str,
+    prompt_body: &str,
+    widget_max_tokens: u32,
+    redacted_count: usize,
+    redacted_categories: Vec<String>,
 ) -> Result<GroqCoderResponse, String> {
-    let scan = crate::guardrails::scrub_secrets_for_cloud(user_prompt);
-    let existing_scrubbed = existing_html
-        .map(|h| crate::guardrails::scrub_secrets_for_cloud(h).scrubbed_text);
-
-    let system_prompt = crate::widget_rag::build_widget_coder_system_prompt(
-        slot_span,
-        &config.custom_widget_guidelines,
-        template_hint,
-        &scan.scrubbed_text,
-    );
-
-    let mut prompt_body = format!("Build/update a widget for this request:\n{}", scan.scrubbed_text);
-    if let Some(prev) = existing_scrubbed {
-        prompt_body.push_str(&format!("\n\nExisting HTML to refine/fix (preserve or fix broken handlers/layout cleanly):\n```html\n{prev}\n```"));
-    }
-
-    let clean_coder_model = config
-        .widget_coder_model
-        .trim()
-        .strip_prefix("groq/")
-        .unwrap_or(config.widget_coder_model.trim())
-        .to_string();
-
-    let (base_url, api_key, use_cloud) = resolve_coder_route(config);
-    let widget_max_tokens = config.max_tokens.max(4096);
-
-    if use_cloud {
-        let (raw_content, finish_reason) = run_openai_compat_chat(
-            base_url,
-            api_key,
-            &clean_coder_model,
-            config.temperature,
-            config.top_p,
-            widget_max_tokens,
-            &system_prompt,
-            &prompt_body,
-        )?;
-        if raw_content.is_empty() {
-            return Err("Cloud coder returned an empty widget generation response".to_string());
-        }
-        let extracted = extract_html_fence(&raw_content);
-        let html_code = normalize_widget_html(&extracted).map_err(|e| {
-            if finish_reason.as_deref() == Some("length") {
-                format!("{e} (Model stopped early at finish_reason=length before emitting HTML.)")
-            } else {
-                e
-            }
-        })?;
-        return Ok(GroqCoderResponse {
-            html_code,
-            raw_content,
-            model_used: clean_coder_model,
-            redacted_secrets_count: scan.redacted_count,
-            redacted_categories: scan.categories,
-            used_fallback_local: false,
-        });
-    }
-
-    // Fallback to local Ollama if cloud coding key is absent or user chose local-ollama
     let payload = serde_json::json!({
         "model": config.active_model,
         "stream": false,
@@ -1980,10 +1934,125 @@ pub fn generate_sandboxed_widget_html(
         html_code,
         raw_content,
         model_used: config.active_model.clone(),
+        redacted_secrets_count: redacted_count,
+        redacted_categories,
+        used_fallback_local: true,
+    })
+}
+
+pub fn get_offline_widget_starter(
+    user_prompt: &str,
+    template_hint: Option<&str>,
+) -> GroqCoderResponse {
+    let scan = crate::guardrails::scrub_secrets_for_cloud(user_prompt);
+    let (arch, html) = crate::widget_rag::build_offline_starter_html(template_hint, &scan.scrubbed_text);
+    GroqCoderResponse {
+        html_code: html.to_string(),
+        raw_content: html.to_string(),
+        model_used: format!("offline-rag:{arch}"),
         redacted_secrets_count: scan.redacted_count,
         redacted_categories: scan.categories,
         used_fallback_local: true,
-    })
+    }
+}
+
+/// Hybrid Router for Vibe-Coded Smartwatch Dock widgets:
+/// Checks Hybrid Data-Zone rule (rejects sending personal local notes/mail),
+/// runs the Rust Regex Secret Scanner BEFORE cloud inference, routes to the configured
+/// Coding API (Gemini/OpenRouter/Cerebras/Mistral/Groq), and automatically falls back
+/// to local Ollama when cloud coding is unconfigured or offline/unreachable.
+pub fn generate_sandboxed_widget_html(
+    config: &AssistantConfig,
+    user_prompt: &str,
+    existing_html: Option<&str>,
+    slot_span: u8,
+    template_hint: Option<&str>,
+) -> Result<GroqCoderResponse, String> {
+    let scan = crate::guardrails::scrub_secrets_for_cloud(user_prompt);
+    let existing_scrubbed = existing_html
+        .map(|h| crate::guardrails::scrub_secrets_for_cloud(h).scrubbed_text);
+
+    let system_prompt = crate::widget_rag::build_widget_coder_system_prompt(
+        slot_span,
+        &config.custom_widget_guidelines,
+        template_hint,
+        &scan.scrubbed_text,
+    );
+
+    let mut prompt_body = format!("Build/update a widget for this request:\n{}", scan.scrubbed_text);
+    if let Some(prev) = existing_scrubbed {
+        prompt_body.push_str(&format!("\n\nExisting HTML to refine/fix (preserve or fix broken handlers/layout cleanly):\n```html\n{prev}\n```"));
+    }
+
+    let clean_coder_model = config
+        .widget_coder_model
+        .trim()
+        .strip_prefix("groq/")
+        .unwrap_or(config.widget_coder_model.trim())
+        .to_string();
+
+    let (base_url, api_key, use_cloud) = resolve_coder_route(config);
+    let widget_max_tokens = config.max_tokens.max(4096);
+
+    if use_cloud {
+        match run_openai_compat_chat(
+            base_url,
+            api_key,
+            &clean_coder_model,
+            config.temperature,
+            config.top_p,
+            widget_max_tokens,
+            &system_prompt,
+            &prompt_body,
+        ) {
+            Ok((raw_content, finish_reason)) => {
+                if raw_content.is_empty() {
+                    return Err("Cloud coder returned an empty widget generation response".to_string());
+                }
+                let extracted = extract_html_fence(&raw_content);
+                let html_code = normalize_widget_html(&extracted).map_err(|e| {
+                    if finish_reason.as_deref() == Some("length") {
+                        format!("{e} (Model stopped early at finish_reason=length before emitting HTML.)")
+                    } else {
+                        e
+                    }
+                })?;
+                return Ok(GroqCoderResponse {
+                    html_code,
+                    raw_content,
+                    model_used: clean_coder_model,
+                    redacted_secrets_count: scan.redacted_count,
+                    redacted_categories: scan.categories,
+                    used_fallback_local: false,
+                });
+            }
+            Err(cloud_err) => {
+                // Automatic resilience: if cloud API is offline or unreachable, try local Ollama
+                if let Ok(local_res) = generate_widget_via_ollama(
+                    config,
+                    &system_prompt,
+                    &prompt_body,
+                    widget_max_tokens,
+                    scan.redacted_count,
+                    scan.categories.clone(),
+                ) {
+                    return Ok(local_res);
+                }
+                return Err(format!(
+                    "Cloud coder request failed ({cloud_err}). Local Ollama is also offline. Check internet/API settings or use an offline RAG starter."
+                ));
+            }
+        }
+    }
+
+    generate_widget_via_ollama(
+        config,
+        &system_prompt,
+        &prompt_body,
+        widget_max_tokens,
+        scan.redacted_count,
+        scan.categories,
+    )
 }
 
 /// Builds Phase 8 JSONL training records (`training_data.jsonl`) from successful chat + tool turns.

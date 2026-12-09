@@ -287,6 +287,19 @@ SANDBOX PERSISTENCE API (already injected cleanly before your script runs):\n\
     sys
 }
 
+pub fn build_offline_starter_html(
+    template_hint: Option<&str>,
+    user_prompt: &str,
+) -> (&'static str, &'static str) {
+    let normalized_hint = match template_hint.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("blank") | Some("auto") | None => None,
+        _ => template_hint,
+    };
+    let arch = select_widget_archetype(normalized_hint, user_prompt);
+    let html = retrieve_rag_reference(arch).unwrap_or(REFERENCE_NOTHING_GRID);
+    (arch, html)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,5 +327,13 @@ mod tests {
         assert!(sys.contains("1x Square"));
         assert!(sys.contains("Use Nothing Red #D71921 accent only."));
         assert!(sys.contains("Focus Timer"));
+    }
+
+    #[test]
+    fn offline_starter_returns_hydration_even_when_blank_hint_was_selected() {
+        let (arch, html) = build_offline_starter_html(Some("blank"), "drink 100 ml water bottle");
+        assert_eq!(arch, "hydration");
+        assert!(html.contains("bottleClip"));
+        assert!(html.contains("window.MilkyWidget.save"));
     }
 }

@@ -1319,6 +1319,16 @@ export async function generateWidgetHtml(
   });
 }
 
+export async function getOfflineWidgetStarter(
+  prompt: string,
+  templateHint = "auto"
+): Promise<GroqCoderResponse> {
+  return await invoke<GroqCoderResponse>("get_offline_widget_starter_cmd", {
+    prompt,
+    templateHint,
+  });
+}
+
 export async function saveCustomWidget(params: {
   id: string;
   title: string;

@@ -18,7 +18,8 @@ use apps::{
 };
 use assistant::{
     append_tool_audit_log, classify_tool_call, clear_assistant_history_store,
-    export_phase8_training_jsonl, generate_sandboxed_widget_html, get_runtime_status,
+    export_phase8_training_jsonl, generate_sandboxed_widget_html, get_offline_widget_starter,
+    get_runtime_status,
     load_assistant_store, pull_ollama_model_stream, read_hardware_vitals, run_coder_playground,
     run_groq_playground, run_ollama_chat_turn, save_assistant_store, start_ollama_daemon,
     test_llm_connection, unload_loaded_models, AssistantConfig, AssistantRuntimeStatus,
@@ -1122,6 +1123,14 @@ fn list_custom_widgets_cmd() -> Result<Vec<CustomWidgetRecord>, String> {
 }
 
 #[tauri::command]
+fn get_offline_widget_starter_cmd(
+    prompt: String,
+    template_hint: Option<String>,
+) -> GroqCoderResponse {
+    get_offline_widget_starter(&prompt, template_hint.as_deref())
+}
+
+#[tauri::command]
 async fn generate_widget_html_cmd(
     config: AssistantConfig,
     prompt: String,
@@ -1740,6 +1749,7 @@ pub fn run() {
             summarize_gmail_quarantined_cmd,
             list_custom_widgets_cmd,
             generate_widget_html_cmd,
+            get_offline_widget_starter_cmd,
             save_custom_widget_cmd,
             rollback_custom_widget_cmd,
             update_custom_widget_flags_cmd,

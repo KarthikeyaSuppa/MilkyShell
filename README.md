@@ -1,4 +1,4 @@
-# MilkyShell (`v3.0.1`)
+# MilkyShell (`v3.0.2`)
 
 A lightweight, native-speed Windows 11 desktop shell overlay, smart workspace, and **hybrid local-first Desktop AI assistant** built with **Tauri v2**, **Rust (Win32 / WinRT / WASAPI / SQLite WAL+FTS5)**, **React 19**, **TypeScript**, and **Framer Motion**.
 
@@ -81,14 +81,14 @@ Another Windows PC **does not need Node.js, Rust, Python, or Visual Studio** onc
   *(On Windows 10, Tauri's NSIS/MSI installer automatically ensures WebView2 Runtime is installed.)*
 
 ### Option A: Download Prebuilt Installer / Auto-Update (Recommended)
-1. Download the latest `MilkyShell_3.0.1_x64-setup.exe` or `MilkyShell_3.0.1_x64_en-US.msi` from [GitHub Releases](https://github.com/KarthikeyaSuppa/MilkyShell/releases).
+1. Download the latest `MilkyShell_3.0.2_x64-setup.exe` or `MilkyShell_3.0.2_x64_en-US.msi` from [GitHub Releases](https://github.com/KarthikeyaSuppa/MilkyShell/releases).
 2. Or build installers locally with:
 ```powershell
 npm run tauri build
 ```
 Tauri outputs native Windows packages under `src-tauri/target/release/bundle/`:
-- **NSIS Setup Installer**: `src-tauri/target/release/bundle/nsis/MilkyShell_3.0.1_x64-setup.exe`
-- **Windows MSI Installer**: `src-tauri/target/release/bundle/msi/MilkyShell_3.0.1_x64_en-US.msi`
+- **NSIS Setup Installer**: `src-tauri/target/release/bundle/nsis/MilkyShell_3.0.2_x64-setup.exe`
+- **Windows MSI Installer**: `src-tauri/target/release/bundle/msi/MilkyShell_3.0.2_x64_en-US.msi`
 - **Direct Executable**: `src-tauri/target/release/milkyshell.exe`
 
 Once installed, open **Start Menu → Settings (`⚙`)** or **MilkyWatch Cockpit → Resources** anytime to **Check Updates** and install new GitHub Releases in one click.
@@ -252,6 +252,10 @@ MilkyShell/
 ---
 
 ## Feature & Fix Changelog
+
+### `v3.0.2` — Windows HTTPS Inner-Error Diagnostics, Cloud → Ollama Fallback & Offline RAG Starter
+- [x] **Windows HTTPS TLS 1.2/1.3 & Real Root-Cause Unwrapping (`assistant.rs`)** — Forced `Tls12`/`Tls13` and UTF-8 stdio encoding inside `run_windows_https_json`, added `User-Agent` header, and unwrapped `.NET Exception.InnerException` chains so DNS/offline/TLS errors explain why a request failed instead of showing `Exception calling "GetResult"`.
+- [x] **Automatic Cloud → Ollama Fallback & One-Click Offline RAG Starter (`SmartwatchDockWidget.tsx`, `widget_rag.rs`)** — Automatically falls back to Local Ollama when cloud coding is offline/unreachable, clearly labels `Template: Auto (RAG)` vs `Raw Prompt`, and offers a one-click **Use Offline Starter** fallback whenever generation fails offline.
 
 ### `v3.0.1` — DOG Coding RAG Spec, Non-Reloading Data Diode Runtime & Deep Workspace Hygiene
 - [x] **Local Keyword RAG & Hardcoded Widget Engineering Rules (`widget_rag.rs`)** — Added strict viewport/zero-overlap layout constraints calibrated to `1x` Square vs `2x` Wide slots, editable custom guidelines in **Settings → Resources**, and retrieved Nothing-OS / Hydration SVG `clipPath` / Timer / Counter reference templates so generated widgets wire real click handlers without overlapping controls.

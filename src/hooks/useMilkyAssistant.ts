@@ -87,7 +87,7 @@ export function useMilkyAssistant({
   });
   const [pttActive, setPttActive] = useState(false);
   const [lastHeardSpeech, setLastHeardSpeech] = useState<string | null>(null);
-  const [appVersion, setAppVersion] = useState("3.0.1");
+  const [appVersion, setAppVersion] = useState("3.0.2");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateStatusMsg, setUpdateStatusMsg] = useState<string | null>(null);
 
@@ -174,7 +174,7 @@ export function useMilkyAssistant({
     async function init() {
       const [loaded, ver] = await Promise.all([
         getAssistantStore(),
-        getAppVersion().catch(() => "3.0.1"),
+        getAppVersion().catch(() => "3.0.2"),
       ]);
       if (cancelled) return;
       storeRef.current = loaded;
