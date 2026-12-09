@@ -9,6 +9,7 @@ mod state;
 mod system;
 mod updater;
 mod voice;
+mod widget_rag;
 mod windows_mgr;
 
 use apps::{
@@ -1125,9 +1126,17 @@ async fn generate_widget_html_cmd(
     config: AssistantConfig,
     prompt: String,
     existing_html: Option<String>,
+    slot_span: Option<u8>,
+    template_hint: Option<String>,
 ) -> Result<GroqCoderResponse, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        generate_sandboxed_widget_html(&config, &prompt, existing_html.as_deref())
+        generate_sandboxed_widget_html(
+            &config,
+            &prompt,
+            existing_html.as_deref(),
+            slot_span.unwrap_or(1),
+            template_hint.as_deref(),
+        )
     })
     .await
     .map_err(|e| format!("Widget generator error: {e}"))?

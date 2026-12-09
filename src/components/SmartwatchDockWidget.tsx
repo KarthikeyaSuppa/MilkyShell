@@ -14,6 +14,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Wand2,
 } from "lucide-react";
 import { getGlassPanelStyle } from "../lib/glassStyle";
 import {
@@ -106,10 +107,72 @@ function buildSandboxedSrcDoc(
   const diodeScript = `<script>
 (function(){
   const __WID = ${JSON.stringify(widgetId)};
-  window.__MILKY_STORAGE = ${JSON.stringify(initialStorage)};
+  let __store = ${JSON.stringify(initialStorage)};
+  if (!__store || typeof __store !== "object") __store = {};
+  const __listeners = [];
+  window.__MILKY_STORAGE = __store;
+  function __persist(key, val) {
+    const k = String(key || "state");
+    __store[k] = val;
+    window.__MILKY_STORAGE = __store;
+    try {
+      window.parent.postMessage({ type: "milk-widget-save", key: k, value: val }, "*");
+    } catch (_) {}
+  }
+  window.MilkyWidget = {
+    load: function(key, fallback) {
+      const k = String(key || "state");
+      if (Object.prototype.hasOwnProperty.call(__store, k)) return __store[k];
+      return fallback;
+    },
+    save: function(value, key) {
+      __persist(key || "state", value);
+    },
+    onUpdate: function(cb) {
+      if (typeof cb === "function") __listeners.push(cb);
+    }
+  };
+  // Safe in-memory polyfill so LLM code calling localStorage/sessionStorage inside null-origin iframe never crashes
+  const __lsShim = {
+    getItem: function(k) {
+      const key = String(k);
+      if (Object.prototype.hasOwnProperty.call(__store, key)) {
+        const v = __store[key];
+        return typeof v === "string" ? v : JSON.stringify(v);
+      }
+      if (__store.state && typeof __store.state === "object" && Object.prototype.hasOwnProperty.call(__store.state, key)) {
+        const v = __store.state[key];
+        return typeof v === "string" ? v : JSON.stringify(v);
+      }
+      return null;
+    },
+    setItem: function(k, val) {
+      let parsed = val;
+      try { parsed = JSON.parse(String(val)); } catch (_) { parsed = String(val); }
+      __persist(String(k), parsed);
+    },
+    removeItem: function(k) {
+      delete __store[String(k)];
+      __persist(String(k), null);
+    },
+    clear: function() {
+      __store = {};
+      __persist("state", {});
+    },
+    key: function(i) { return Object.keys(__store)[i] || null; },
+    get length() { return Object.keys(__store).length; }
+  };
+  try { Object.defineProperty(window, "localStorage", { value: __lsShim, configurable: true }); } catch (_) {}
+  try { Object.defineProperty(window, "sessionStorage", { value: __lsShim, configurable: true }); } catch (_) {}
   window.addEventListener("message", function(ev){
-    if (ev && ev.data && ev.data.type === "milk-widget-storage" && ev.data.widgetId === __WID) {
-      window.__MILKY_STORAGE = ev.data.storage || {};
+    if (ev && ev.data && ev.data.type === "milk-widget-storage" && (!ev.data.widgetId || ev.data.widgetId === __WID)) {
+      const next = ev.data.storage || {};
+      __store = Object.assign({}, __store, next);
+      window.__MILKY_STORAGE = __store;
+      const payload = Object.prototype.hasOwnProperty.call(__store, "state") ? __store.state : __store;
+      for (let i = 0; i < __listeners.length; i++) {
+        try { __listeners[i](payload, __store); } catch (_) {}
+      }
     }
   });
 })();
@@ -151,9 +214,14 @@ export function SmartwatchDockWidget({
 
   // Vibe-Coder & Yellow Modal Confirmation state
   const [builderOpen, setBuilderOpen] = useState(false);
+  const [editingWidgetId, setEditingWidgetId] = useState<string | null>(null);
+  const [editingExistingHtml, setEditingExistingHtml] = useState<string | undefined>(undefined);
   const [promptTitle, setPromptTitle] = useState("");
   const [promptBody, setPromptBody] = useState("");
   const [promptSpan, setPromptSpan] = useState<1 | 2>(1);
+  const [templateHint, setTemplateHint] = useState<
+    "auto" | "hydration" | "timer" | "counter" | "nothing-grid" | "blank"
+  >("auto");
   const [generating, setGenerating] = useState(false);
   const [builderError, setBuilderError] = useState<string | null>(null);
   const [pendingSave, setPendingSave] = useState<{
@@ -172,6 +240,9 @@ export function SmartwatchDockWidget({
   const [newSpaceUrl, setNewSpaceUrl] = useState("");
 
   const iframeRefs = useRef<Record<string, HTMLIFrameElement | null>>({});
+  const storageMapRef = useRef<Record<string, Record<string, unknown>>>({});
+  storageMapRef.current = storageMap;
+  const srcDocCacheRef = useRef<Record<string, { sig: string; doc: string }>>({});
   const wheelLockUntilRef = useRef<number>(0);
   const swipeStartXRef = useRef<number | null>(null);
 
@@ -273,7 +344,13 @@ export function SmartwatchDockWidget({
     setGenerating(true);
     setBuilderError(null);
     try {
-      const res = await generateWidgetHtml(config, promptBody.trim());
+      const res = await generateWidgetHtml(
+        config,
+        promptBody.trim(),
+        editingExistingHtml,
+        promptSpan,
+        templateHint
+      );
       if (!hasValidWidgetHtml(res.htmlCode)) {
         setBuilderError(
           `Model (${res.modelUsed}) returned explanation text instead of HTML widget code. Pick a coding model (Gemini Flash, OpenRouter :free, openai/gpt-oss-120b, qwen/qwen3.8-27b) in Settings -> Resources.`
@@ -283,7 +360,7 @@ export function SmartwatchDockWidget({
       const title =
         promptTitle.trim() || promptBody.trim().split(/\s+/).slice(0, 3).join(" ");
       setPendingSave({
-        id: `sw-${Date.now()}`,
+        id: editingWidgetId ?? `sw-${Date.now()}`,
         title,
         prompt: promptBody.trim(),
         htmlCode: res.htmlCode,
@@ -294,6 +371,8 @@ export function SmartwatchDockWidget({
           : res.modelUsed,
       });
       setBuilderOpen(false);
+      setEditingWidgetId(null);
+      setEditingExistingHtml(undefined);
     } catch (err) {
       setBuilderError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -513,7 +592,13 @@ export function SmartwatchDockWidget({
             </div>
 
             <button
-              onClick={() => setBuilderOpen((v) => !v)}
+              onClick={() => {
+                setEditingWidgetId(null);
+                setEditingExistingHtml(undefined);
+                setPromptTitle("");
+                setPromptBody("");
+                setBuilderOpen((v) => !v);
+              }}
               style={{
                 ...miniPillBtn,
                 background: "rgba(94, 124, 255, 0.38)",
@@ -579,13 +664,13 @@ export function SmartwatchDockWidget({
                 border: "1px solid rgba(255,255,255,0.16)",
               }}
             >
-              <div style={{ display: "flex", gap: 6 }}>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                 <input
                   type="text"
                   value={promptTitle}
                   onChange={(e) => setPromptTitle(e.target.value)}
                   placeholder="Widget title (optional)"
-                  style={{ ...darkInputStyle, flex: 1 }}
+                  style={{ ...darkInputStyle, flex: 1, minWidth: 110 }}
                 />
                 <select
                   value={promptSpan}
@@ -593,14 +678,41 @@ export function SmartwatchDockWidget({
                   style={darkInputStyle}
                 >
                   <option value={1}>Square (1x)</option>
-                  <option value={2}>Wide Rectangle (2x)</option>
+                  <option value={2}>Wide (2x)</option>
+                </select>
+                <select
+                  value={templateHint}
+                  onChange={(e) =>
+                    setTemplateHint(
+                      e.target.value as
+                        | "auto"
+                        | "hydration"
+                        | "timer"
+                        | "counter"
+                        | "nothing-grid"
+                        | "blank"
+                    )
+                  }
+                  title="RAG Coding Template Guide"
+                  style={darkInputStyle}
+                >
+                  <option value="auto">RAG: Auto</option>
+                  <option value="hydration">RAG: Bottle/Gauge</option>
+                  <option value="timer">RAG: Timer</option>
+                  <option value="counter">RAG: Nothing Counter</option>
+                  <option value="blank">No Template</option>
                 </select>
               </div>
+              {editingWidgetId && (
+                <div style={{ fontSize: 10, color: "#93c5fd" }}>
+                  Refining existing widget (&ldquo;{promptTitle}&rdquo;) cleanly into the Rollback Vault.
+                </div>
+              )}
               <textarea
                 rows={2}
                 value={promptBody}
                 onChange={(e) => setPromptBody(e.target.value)}
-                placeholder="Describe a DOG widget (e.g. Pomodoro water tracker or JSON prettifier)..."
+                placeholder="Describe what to build or fix (e.g. Move % to left, wire +100ml click cleanly)..."
                 style={{ ...darkInputStyle, resize: "none" }}
               />
               {builderError && (
@@ -664,13 +776,22 @@ export function SmartwatchDockWidget({
               {visibleWidgets.map((w) => {
                 const netAllowed =
                   w.allowInternet && !fullscreenGuard.isExclusiveFullscreen;
-                const doc = buildSandboxedSrcDoc(
-                  w.id,
-                  w.htmlCode,
-                  netAllowed,
-                  storageMap[w.id] ?? {}
-                );
                 const nonce = killNonce[w.id] ?? 0;
+                const sig = `${w.id}:${w.activeVersion}:${netAllowed}:${nonce}:${w.htmlCode}`;
+                let cached = srcDocCacheRef.current[w.id];
+                if (!cached || cached.sig !== sig) {
+                  cached = {
+                    sig,
+                    doc: buildSandboxedSrcDoc(
+                      w.id,
+                      w.htmlCode,
+                      netAllowed,
+                      storageMapRef.current[w.id] ?? {}
+                    ),
+                  };
+                  srcDocCacheRef.current[w.id] = cached;
+                }
+                const doc = cached.doc;
                 const isWide = w.slotSpan === 2;
 
                 return (
@@ -715,6 +836,24 @@ export function SmartwatchDockWidget({
                       </span>
 
                       <div style={{ display: "flex", alignItems: "center", gap: 3 }}>
+                        <button
+                          onClick={() => {
+                            setEditingWidgetId(w.id);
+                            setEditingExistingHtml(w.htmlCode);
+                            setPromptTitle(w.title);
+                            setPromptSpan(isWide ? 2 : 1);
+                            setPromptBody(
+                              w.versions.find((v) => v.version === w.activeVersion)?.prompt || ""
+                            );
+                            setBuilderError(null);
+                            setBuilderOpen(true);
+                          }}
+                          title="Refine / fix this widget with AI"
+                          style={{ ...tinyIconBtn, color: "#a5b4fc" }}
+                        >
+                          <Wand2 size={10} />
+                        </button>
+
                         <button
                           onClick={async () => {
                             const updated = await updateCustomWidgetFlags({
@@ -800,6 +939,19 @@ export function SmartwatchDockWidget({
                       title={w.title}
                       sandbox="allow-scripts"
                       srcDoc={doc}
+                      onLoad={(e) => {
+                        const win = e.currentTarget.contentWindow;
+                        if (win) {
+                          win.postMessage(
+                            {
+                              type: "milk-widget-storage",
+                              widgetId: w.id,
+                              storage: storageMapRef.current[w.id] ?? {},
+                            },
+                            "*"
+                          );
+                        }
+                      }}
                       style={{
                         flex: 1,
                         width: "100%",

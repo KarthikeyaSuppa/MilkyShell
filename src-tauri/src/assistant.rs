@@ -83,6 +83,10 @@ fn default_coder_base_url() -> String {
     "https://generativelanguage.googleapis.com/v1beta/openai".to_string()
 }
 
+fn default_widget_guidelines() -> String {
+    crate::widget_rag::DEFAULT_WIDGET_GUIDELINES.to_string()
+}
+
 fn default_personal_vocabulary() -> Vec<String> {
     vec![
         "MilkyShell".to_string(),
@@ -159,6 +163,8 @@ pub struct AssistantConfig {
     pub coder_base_url: String,
     #[serde(default)]
     pub coder_api_key: String,
+    #[serde(default = "default_widget_guidelines")]
+    pub custom_widget_guidelines: String,
     #[serde(default)]
     pub gmail_client_id: String,
     #[serde(default)]
@@ -224,6 +230,7 @@ impl Default for AssistantConfig {
             coder_provider: default_coder_provider(),
             coder_base_url: default_coder_base_url(),
             coder_api_key: String::new(),
+            custom_widget_guidelines: default_widget_guidelines(),
             gmail_client_id: String::new(),
             gmail_access_token: String::new(),
             gmail_refresh_token: String::new(),
@@ -1871,22 +1878,23 @@ pub fn generate_sandboxed_widget_html(
     config: &AssistantConfig,
     user_prompt: &str,
     existing_html: Option<&str>,
+    slot_span: u8,
+    template_hint: Option<&str>,
 ) -> Result<GroqCoderResponse, String> {
     let scan = crate::guardrails::scrub_secrets_for_cloud(user_prompt);
     let existing_scrubbed = existing_html
         .map(|h| crate::guardrails::scrub_secrets_for_cloud(h).scrubbed_text);
 
-    let system_prompt = "You are a UI generator for a compact smartwatch-sized HTML/CSS/JS desktop widget running inside a strictly sandboxed <iframe sandbox=\"allow-scripts\">.\n\
-CRITICAL OUTPUT RULE: Respond ONLY with raw valid standalone HTML starting directly with <!DOCTYPE html> and ending with </html>. Do NOT output explanations, preambles, or markdown backticks.\n\
-Make the UI self-contained (inline <style> and <script>), crisp dark frosted glass aesthetic, responsive inside 100vw x 100vh with box-sizing: border-box and clean overflow.\n\
-DATA DIODE API: There is NO window.__TAURI__, NO localStorage/sessionStorage (opaque null origin), and network fetches are disabled unless explicitly allowed.\n\
-To persist JSON state into MilkyShell's One-Way Data Diode SQLite widget_storage:\n\
-- Save: window.parent.postMessage({ type: 'milk-widget-save', key: 'state', value: { ... } }, '*');\n\
-- Listen for hydration: window.addEventListener('message', (e) => { if (e.data?.type === 'milk-widget-storage') { /* update UI from e.data.storage */ } });";
+    let system_prompt = crate::widget_rag::build_widget_coder_system_prompt(
+        slot_span,
+        &config.custom_widget_guidelines,
+        template_hint,
+        &scan.scrubbed_text,
+    );
 
     let mut prompt_body = format!("Build/update a widget for this request:\n{}", scan.scrubbed_text);
     if let Some(prev) = existing_scrubbed {
-        prompt_body.push_str(&format!("\n\nExisting HTML to refine:\n```html\n{prev}\n```"));
+        prompt_body.push_str(&format!("\n\nExisting HTML to refine/fix (preserve or fix broken handlers/layout cleanly):\n```html\n{prev}\n```"));
     }
 
     let clean_coder_model = config
@@ -1907,7 +1915,7 @@ To persist JSON state into MilkyShell's One-Way Data Diode SQLite widget_storage
             config.temperature,
             config.top_p,
             widget_max_tokens,
-            system_prompt,
+            &system_prompt,
             &prompt_body,
         )?;
         if raw_content.is_empty() {

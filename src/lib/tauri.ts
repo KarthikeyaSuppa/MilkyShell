@@ -559,6 +559,8 @@ export const DEFAULT_ASSISTANT_CONFIG: AssistantConfig = {
   coderProvider: "groq",
   coderBaseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
   coderApiKey: "",
+  customWidgetGuidelines:
+    "1. Strictly fit inside the card container (width: 100%; height: 100%; overflow: hidden; box-sizing: border-box) with ZERO scrollbars and ZERO overlapping elements.\n2. NEVER use min-height: 100vh, position: fixed, blocking splash overlays, or alert()/confirm()/prompt().\n3. Put icons, numeric percentages, labels, and action buttons into distinct non-overlapping CSS Grid or Flex cells.\n4. Wire every button with addEventListener('click', ...) and persist state via window.MilkyWidget.save(state, 'state') & .load('state', def) & .onUpdate(cb).",
   gmailClientId: "",
   gmailAccessToken: "",
   gmailRefreshToken: "",
@@ -924,17 +926,17 @@ export async function setVoiceTtsSpeaking(speaking: boolean): Promise<void> {
 }
 
 export async function getAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return "3.0.0";
+  if (!isTauriRuntime()) return "3.0.1";
   return await invoke<string>("get_app_version_cmd");
 }
 
 export async function checkForAppUpdate(): Promise<UpdateCheckResult> {
   if (!isTauriRuntime()) {
     return {
-      currentVersion: "3.0.0",
-      latestVersion: "3.0.0",
+      currentVersion: "3.0.1",
+      latestVersion: "3.0.1",
       updateAvailable: false,
-      releaseName: "MilkyShell v3.0.0",
+      releaseName: "MilkyShell v3.0.1",
       releaseNotes: "Preview mode up to date.",
       releaseUrl: "https://github.com/KarthikeyaSuppa/MilkyShell/releases",
       downloadUrl: null,
@@ -1304,12 +1306,16 @@ export async function listCustomWidgets(): Promise<CustomWidgetRecord[]> {
 export async function generateWidgetHtml(
   config: AssistantConfig,
   prompt: string,
-  existingHtml?: string
+  existingHtml?: string,
+  slotSpan: 1 | 2 = 1,
+  templateHint = "auto"
 ): Promise<GroqCoderResponse> {
   return await invoke<GroqCoderResponse>("generate_widget_html_cmd", {
     config,
     prompt,
     existingHtml: existingHtml ?? null,
+    slotSpan,
+    templateHint,
   });
 }
 

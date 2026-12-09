@@ -1,4 +1,4 @@
-# MilkyShell (`v3.0.0`)
+# MilkyShell (`v3.0.1`)
 
 A lightweight, native-speed Windows 11 desktop shell overlay, smart workspace, and **hybrid local-first Desktop AI assistant** built with **Tauri v2**, **Rust (Win32 / WinRT / WASAPI / SQLite WAL+FTS5)**, **React 19**, **TypeScript**, and **Framer Motion**.
 
@@ -81,14 +81,14 @@ Another Windows PC **does not need Node.js, Rust, Python, or Visual Studio** onc
   *(On Windows 10, Tauri's NSIS/MSI installer automatically ensures WebView2 Runtime is installed.)*
 
 ### Option A: Download Prebuilt Installer / Auto-Update (Recommended)
-1. Download the latest `MilkyShell_3.0.0_x64-setup.exe` or `MilkyShell_3.0.0_x64_en-US.msi` from [GitHub Releases](https://github.com/KarthikeyaSuppa/MilkyShell/releases).
+1. Download the latest `MilkyShell_3.0.1_x64-setup.exe` or `MilkyShell_3.0.1_x64_en-US.msi` from [GitHub Releases](https://github.com/KarthikeyaSuppa/MilkyShell/releases).
 2. Or build installers locally with:
 ```powershell
 npm run tauri build
 ```
 Tauri outputs native Windows packages under `src-tauri/target/release/bundle/`:
-- **NSIS Setup Installer**: `src-tauri/target/release/bundle/nsis/MilkyShell_3.0.0_x64-setup.exe`
-- **Windows MSI Installer**: `src-tauri/target/release/bundle/msi/MilkyShell_3.0.0_x64_en-US.msi`
+- **NSIS Setup Installer**: `src-tauri/target/release/bundle/nsis/MilkyShell_3.0.1_x64-setup.exe`
+- **Windows MSI Installer**: `src-tauri/target/release/bundle/msi/MilkyShell_3.0.1_x64_en-US.msi`
 - **Direct Executable**: `src-tauri/target/release/milkyshell.exe`
 
 Once installed, open **Start Menu → Settings (`⚙`)** or **MilkyWatch Cockpit → Resources** anytime to **Check Updates** and install new GitHub Releases in one click.
@@ -241,6 +241,7 @@ MilkyShell/
     │   ├── updater.rs                 # GitHub Releases version check & verified MSI/setup self-updater
     │   ├── state.rs                   # Persistent state schema, StickyNote images & unit tests
     │   ├── apps.rs                    # Win32 IShellLinkW .lnk / UWP icon extraction & Start Menu discovery
+    │   ├── widget_rag.rs              # Hardcoded Nothing-OS/Glass widget spec & keyword RAG starter templates
     │   ├── windows_mgr.rs             # Open window enumeration, UWP CoreWindow PIDs, Alt+Tab hook & auto-tiling
     │   ├── media.rs                   # Windows GSMTC live media playback & album art bridge
     │   └── system.rs                  # Win32 GetLocalTime clock, Wi-Fi/BT radios, brightness, battery & Core Audio
@@ -251,6 +252,10 @@ MilkyShell/
 ---
 
 ## Feature & Fix Changelog
+
+### `v3.0.1` — DOG Coding RAG Spec, Non-Reloading Data Diode Runtime & Deep Workspace Hygiene
+- [x] **Local Keyword RAG & Hardcoded Widget Engineering Rules (`widget_rag.rs`)** — Added strict viewport/zero-overlap layout constraints calibrated to `1x` Square vs `2x` Wide slots, editable custom guidelines in **Settings → Resources**, and retrieved Nothing-OS / Hydration SVG `clipPath` / Timer / Counter reference templates so generated widgets wire real click handlers without overlapping controls.
+- [x] **Click-Safe Sandbox Runtime & Iterative AI Refine (`SmartwatchDockWidget.tsx`)** — Memoized `<iframe srcDoc>` by `(widgetId, version, network, html)` so Data Diode SQLite saves no longer reload frames back to `0%`, added synchronous `window.MilkyWidget` + safe `localStorage`/`sessionStorage` polyfill, plus a per-card **Refine with AI (`Wand2`)** button.
 
 ### `v3.0.0` — SQLite WAL+FTS5, Guardrails, Hybrid Groq Router, `DOG` Dock, Notes Images & Shell Polish
 - [x] **SQLite WAL + FTS5 Engine & Guardrails (`db.rs`, `guardrails.rs`)** — Crash-safe persistence (`WAL` + synchronized `FTS5`), 15s double-crash **Safe Layout Mode**, `Ctrl+Alt+Shift+Esc` Panic Hotkey, **Fullscreen Freeze Guard** (distinguishing true exclusive fullscreen from maximized Chrome), and strict Green/Yellow/Red execution tiers.

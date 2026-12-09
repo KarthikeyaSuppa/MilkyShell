@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  DEFAULT_ASSISTANT_CONFIG,
   detectHardwareProfile,
   queryAuditLogs,
   runCoderPlayground,
@@ -1343,6 +1344,67 @@ export function AssistantExpandedModal({
                         : `[Error · ${coderPlaygroundResult.latencyMs}ms]\n${coderPlaygroundResult.output}`}
                     </div>
                   )}
+                </div>
+
+                {/* Hardcoded Coding Guidelines + Local Keyword RAG Templates */}
+                <div
+                  style={{
+                    marginTop: 8,
+                    borderRadius: 12,
+                    padding: 10,
+                    background: "rgba(0,0,0,0.2)",
+                    border: "1px solid rgba(255,255,255,0.12)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 6,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: 11.5, fontWeight: 700 }}>
+                        Hardcoded DOG Engineering Rules &amp; Nothing-OS / SVG RAG Templates
+                      </div>
+                      <div style={{ fontSize: 10.5, opacity: 0.72 }}>
+                        Every DOG prompt automatically injects slot dimensions (1x vs 2x), non-overlapping Grid/Flex guidelines, your custom rules below, and the matching Hydration SVG / Timer / Nothing-OS starter template + <code>window.MilkyWidget</code> persistence.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateConfig({
+                          customWidgetGuidelines:
+                            DEFAULT_ASSISTANT_CONFIG.customWidgetGuidelines,
+                        })
+                      }
+                      style={pillBtn(false)}
+                    >
+                      Reset Default
+                    </button>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={
+                      config.customWidgetGuidelines ??
+                      DEFAULT_ASSISTANT_CONFIG.customWidgetGuidelines ??
+                      ""
+                    }
+                    onChange={(e) =>
+                      onUpdateConfig({ customWidgetGuidelines: e.target.value })
+                    }
+                    style={{
+                      ...inputStyle,
+                      fontSize: 11,
+                      fontFamily: "var(--font-mono)",
+                      resize: "vertical",
+                    }}
+                  />
                 </div>
               </div>
 

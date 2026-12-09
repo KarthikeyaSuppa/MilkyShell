@@ -262,6 +262,7 @@ export interface AssistantConfig {
   coderProvider?: string;
   coderBaseUrl?: string;
   coderApiKey?: string;
+  customWidgetGuidelines?: string;
   gmailClientId?: string;
   gmailAccessToken?: string;
   gmailRefreshToken?: string;

@@ -1,6 +1,6 @@
 [package]
 name = "milkyshell"
-version = "3.0.0"
+version = "3.0.1"
 description = "MilkyShell — Glossy Windows 11 Desktop Shell & Widget Environment"
 authors = ["Karthikeya"]
 edition = "2021"
