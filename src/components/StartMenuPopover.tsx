@@ -95,7 +95,7 @@ export function StartMenuPopover({
   const [powerOpen, setPowerOpen] = useState(false);
   const [autostart, setAutostart] = useState(false);
   const [autostartBusy, setAutostartBusy] = useState(false);
-  const [appVer, setAppVer] = useState("3.0.2");
+  const [appVer, setAppVer] = useState("3.1.0");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
 

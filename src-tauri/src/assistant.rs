@@ -87,6 +87,18 @@ fn default_widget_guidelines() -> String {
     crate::widget_rag::DEFAULT_WIDGET_GUIDELINES.to_string()
 }
 
+fn default_ai_engine_mode() -> String {
+    "offline".to_string()
+}
+
+fn default_groq_chat_model() -> String {
+    "openai/gpt-oss-120b".to_string()
+}
+
+fn default_groq_stt_model() -> String {
+    "whisper-large-v3-turbo".to_string()
+}
+
 fn default_personal_vocabulary() -> Vec<String> {
     vec![
         "MilkyShell".to_string(),
@@ -171,6 +183,16 @@ pub struct AssistantConfig {
     pub gmail_access_token: String,
     #[serde(default)]
     pub gmail_refresh_token: String,
+    #[serde(default = "default_ai_engine_mode")]
+    pub ai_engine_mode: String, // "online" | "offline"
+    #[serde(default = "default_groq_chat_model")]
+    pub groq_chat_model: String,
+    #[serde(default = "default_groq_stt_model")]
+    pub groq_stt_model: String,
+    #[serde(default)]
+    pub last_cloud_transition_reason: String,
+    #[serde(default)]
+    pub last_cloud_transition_at: u64,
 }
 
 impl Default for AssistantConfig {
@@ -234,6 +256,11 @@ impl Default for AssistantConfig {
             gmail_client_id: String::new(),
             gmail_access_token: String::new(),
             gmail_refresh_token: String::new(),
+            ai_engine_mode: default_ai_engine_mode(),
+            groq_chat_model: default_groq_chat_model(),
+            groq_stt_model: default_groq_stt_model(),
+            last_cloud_transition_reason: String::new(),
+            last_cloud_transition_at: 0,
         }
     }
 }
@@ -342,11 +369,15 @@ pub struct OllamaHistoryMessage {
     pub tool_calls: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     pub tool_name: Option<String>,
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProposedToolCall {
+    #[serde(default)]
+    pub id: Option<String>,
     pub name: String,
     pub arguments: serde_json::Value,
 }
@@ -360,6 +391,10 @@ pub struct OllamaTurnResponse {
     pub model_used: String,
     pub duration_ms: u64,
     pub done_reason: String,
+    #[serde(default)]
+    pub provider_used: String,
+    #[serde(default)]
+    pub fallback_from_cloud_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -530,12 +565,14 @@ pub fn classify_tool_call(
         "close_window"
         | "terminate_process"
         | "power_action"
+        | "schedule_power_countdown"
         | "toggle_wifi"
         | "toggle_bluetooth"
         | "delete_sticky_note"
         | "delete_calendar_reminder"
         | "unpin_app_from_bottom_dock"
         | "save_generated_widget"
+        | "compose_email_draft"
         | "send_email"
         | "modify_email" => SafetyGateDecision {
             risk_tier: "confirm_required".to_string(),
@@ -1238,6 +1275,7 @@ pub fn extract_inline_tool_calls(text: &str) -> (String, Vec<ProposedToolCall>) 
                         .cloned()
                         .unwrap_or_else(|| serde_json::json!({}));
                     parsed.push(ProposedToolCall {
+                        id: None,
                         name: name.to_string(),
                         arguments,
                     });
@@ -1269,7 +1307,12 @@ fn parse_tool_calls_value(arr: &[serde_json::Value]) -> Vec<ProposedToolCall> {
             Some(other) => other.clone(),
             None => serde_json::json!({}),
         };
+        let id = item
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
         out.push(ProposedToolCall {
+            id,
             name: name.to_string(),
             arguments,
         });
@@ -1424,7 +1467,237 @@ pub fn run_ollama_chat_turn(
         model_used: model,
         duration_ms: started.elapsed().as_millis() as u64,
         done_reason,
+        provider_used: "ollama".to_string(),
+        fallback_from_cloud_reason: None,
     })
+}
+
+pub fn run_groq_chat_turn(
+    app: &AppHandle,
+    config: &AssistantConfig,
+    history: &[OllamaHistoryMessage],
+    tools_schema: &[serde_json::Value],
+    system_context: &str,
+    turn_id: &str,
+    quarantine_no_tools: bool,
+) -> Result<OllamaTurnResponse, String> {
+    let key = config.groq_api_key.trim();
+    if key.is_empty() {
+        return Err("Groq API key is missing. Add your gsk_... key in Settings -> Online Mode.".to_string());
+    }
+    let clean_model = if config.groq_chat_model.trim().is_empty() {
+        default_groq_chat_model()
+    } else {
+        config
+            .groq_chat_model
+            .trim()
+            .strip_prefix("groq/")
+            .unwrap_or(config.groq_chat_model.trim())
+            .to_string()
+    };
+
+    let started = Instant::now();
+    let endpoint = format!("{}/chat/completions", config.groq_base_url.trim_end_matches('/'));
+    validate_https_cloud_url(&endpoint)?;
+
+    let mut messages_json = Vec::with_capacity(history.len() + 1);
+    messages_json.push(serde_json::json!({
+        "role": "system",
+        "content": system_context
+    }));
+
+    for m in history {
+        if m.role == "tool" {
+            messages_json.push(serde_json::json!({
+                "role": "tool",
+                "tool_call_id": m.tool_call_id.clone().unwrap_or_else(|| "call_0".to_string()),
+                "name": m.tool_name.clone().unwrap_or_else(|| "tool".to_string()),
+                "content": m.content
+            }));
+            continue;
+        }
+        let mut obj = serde_json::json!({
+            "role": m.role,
+            "content": m.content
+        });
+        if !quarantine_no_tools {
+            if let Some(tcalls) = &m.tool_calls {
+                let normalized_calls: Vec<serde_json::Value> = tcalls
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, tc)| {
+                        let fn_obj = tc.get("function").unwrap_or(tc);
+                        let fname = fn_obj.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
+                        let raw_args = fn_obj.get("arguments");
+                        let args_str = match raw_args {
+                            Some(serde_json::Value::String(s)) => s.clone(),
+                            Some(other) => other.to_string(),
+                            None => "{}".to_string(),
+                        };
+                        let tc_id = tc
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| format!("call_{idx}"));
+                        serde_json::json!({
+                            "id": tc_id,
+                            "type": "function",
+                            "function": {
+                                "name": fname,
+                                "arguments": args_str
+                            }
+                        })
+                    })
+                    .collect();
+                obj["tool_calls"] = serde_json::Value::Array(normalized_calls);
+            }
+        }
+        messages_json.push(obj);
+    }
+
+    let mut body = serde_json::json!({
+        "model": clean_model,
+        "temperature": config.temperature.clamp(0.0, 1.0),
+        "top_p": config.top_p,
+        "max_tokens": config.max_tokens.clamp(512, 4096),
+        "messages": messages_json
+    });
+    if !quarantine_no_tools && !tools_schema.is_empty() {
+        body["tools"] = serde_json::Value::Array(tools_schema.to_vec());
+        body["tool_choice"] = serde_json::json!("auto");
+    }
+
+    let envelope = serde_json::json!({
+        "endpoint": endpoint,
+        "apiKey": key,
+        "method": "POST",
+        "bodyJson": body.to_string()
+    })
+    .to_string();
+
+    let resp_val = run_windows_https_json(&envelope)?;
+    let msg = resp_val
+        .pointer("/choices/0/message")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let raw_content = msg
+        .get("content")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let stripped = strip_reasoning_tags(&raw_content);
+    let (cleaned_content, inline_calls) = extract_inline_tool_calls(&stripped);
+
+    let mut tool_calls_acc = if !quarantine_no_tools {
+        msg.get("tool_calls")
+            .and_then(|v| v.as_array())
+            .map(|arr| parse_tool_calls_value(arr))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if !quarantine_no_tools && tool_calls_acc.is_empty() && !inline_calls.is_empty() {
+        tool_calls_acc = inline_calls;
+    }
+
+    let done_reason = resp_val
+        .pointer("/choices/0/finish_reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("stop")
+        .to_string();
+
+    if !cleaned_content.is_empty() {
+        let _ = app.emit_to(
+            "desktop-canvas",
+            "milkyshell:assistant-token",
+            AssistantStreamEvent {
+                turn_id: turn_id.to_string(),
+                delta: cleaned_content.clone(),
+                thinking_delta: String::new(),
+            },
+        );
+    }
+
+    Ok(OllamaTurnResponse {
+        assistant_content: cleaned_content,
+        thinking_content: String::new(),
+        tool_calls: if quarantine_no_tools { Vec::new() } else { tool_calls_acc },
+        model_used: clean_model,
+        duration_ms: started.elapsed().as_millis() as u64,
+        done_reason,
+        provider_used: "groq".to_string(),
+        fallback_from_cloud_reason: None,
+    })
+}
+
+pub fn run_hybrid_chat_turn(
+    app: &AppHandle,
+    config: &AssistantConfig,
+    history: Vec<OllamaHistoryMessage>,
+    tools_schema: Vec<serde_json::Value>,
+    system_context: String,
+    turn_id: String,
+    quarantine_no_tools: bool,
+) -> Result<OllamaTurnResponse, String> {
+    if config.ai_engine_mode.trim().eq_ignore_ascii_case("online") {
+        match run_groq_chat_turn(
+            app,
+            config,
+            &history,
+            &tools_schema,
+            &system_context,
+            &turn_id,
+            quarantine_no_tools,
+        ) {
+            Ok(resp) => return Ok(resp),
+            Err(cloud_err) => {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                let _ = app.emit_to(
+                    "desktop-canvas",
+                    "milkyshell:cloud-fallback",
+                    crate::voice::CloudFallbackEvent {
+                        stage: "llm".to_string(),
+                        reason: cloud_err.clone(),
+                        switched_to: "Local Ollama".to_string(),
+                        timestamp_ms: ts,
+                    },
+                );
+                let _ = start_ollama_daemon(&config.ollama_base_url);
+                match run_ollama_chat_turn(
+                    app,
+                    config,
+                    history,
+                    tools_schema,
+                    system_context,
+                    turn_id,
+                    quarantine_no_tools,
+                ) {
+                    Ok(mut local_resp) => {
+                        local_resp.fallback_from_cloud_reason = Some(cloud_err);
+                        return Ok(local_resp);
+                    }
+                    Err(ollama_err) => {
+                        return Err(format!(
+                            "Groq Cloud error ({cloud_err}). Local Ollama fallback also unavailable ({ollama_err})."
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    run_ollama_chat_turn(
+        app,
+        config,
+        history,
+        tools_schema,
+        system_context,
+        turn_id,
+        quarantine_no_tools,
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1671,9 +1944,33 @@ pub fn run_coder_playground(config: &AssistantConfig, prompt: &str) -> Result<Gr
     })
 }
 
-/// Runs HTTPS GET/POST strictly through OS Windows HttpClient over stdin JSON so API tokens never
-/// touch CLI arguments or disk files.
+/// Rejects plaintext `http://` remote endpoints (MITM downgrade prevention).
+/// Loopback (`127.0.0.1`, `localhost`, `[::1]`) is permitted over `http://` for local daemons only.
+pub fn validate_https_cloud_url(endpoint: &str) -> Result<(), String> {
+    let trimmed = endpoint.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        return Ok(());
+    }
+    if lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("http://localhost")
+        || lower.starts_with("http://[::1]")
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "Blocked insecure endpoint '{trimmed}': cloud requests require https:// TLS encryption."
+    ))
+}
+
+/// Runs HTTPS GET/POST (and optional multipart WAV transcription) strictly through OS Windows
+/// HttpClient over stdin JSON so API tokens never touch CLI arguments or disk files.
 pub fn run_windows_https_json(request_envelope_json: &str) -> Result<serde_json::Value, String> {
+    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(request_envelope_json) {
+        if let Some(ep) = parsed.get("endpoint").and_then(|v| v.as_str()) {
+            validate_https_cloud_url(ep)?;
+        }
+    }
     #[cfg(target_os = "windows")]
     {
         let script = r#"
@@ -1689,13 +1986,30 @@ $raw = [Console]::In.ReadToEnd()
 $reqObj = $raw | ConvertFrom-Json
 $client = New-Object System.Net.Http.HttpClient
 $client.Timeout = [TimeSpan]::FromSeconds(45)
-$client.DefaultRequestHeaders.UserAgent.ParseAdd("MilkyShell/3.0.2")
+$client.DefaultRequestHeaders.UserAgent.ParseAdd("MilkyShell/3.1.0")
 $method = if ($reqObj.method) { [System.Net.Http.HttpMethod]::new($reqObj.method) } else { [System.Net.Http.HttpMethod]::Post }
 $msg = New-Object System.Net.Http.HttpRequestMessage($method, $reqObj.endpoint)
 if ($reqObj.apiKey) {
   $msg.Headers.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", $reqObj.apiKey)
 }
-if ($reqObj.bodyJson) {
+if ($reqObj.multipartWavBase64) {
+  $mp = New-Object System.Net.Http.MultipartFormDataContent
+  $wavBytes = [Convert]::FromBase64String($reqObj.multipartWavBase64)
+  $fileContent = New-Object System.Net.Http.ByteArrayContent -ArgumentList (,$wavBytes)
+  $fileContent.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::Parse("audio/wav")
+  $mp.Add($fileContent, "file", "voice.wav")
+  if ($reqObj.model) {
+    $mp.Add((New-Object System.Net.Http.StringContent($reqObj.model, [System.Text.Encoding]::UTF8)), "model")
+  }
+  if ($reqObj.prompt) {
+    $mp.Add((New-Object System.Net.Http.StringContent($reqObj.prompt, [System.Text.Encoding]::UTF8)), "prompt")
+  }
+  if ($reqObj.language) {
+    $mp.Add((New-Object System.Net.Http.StringContent($reqObj.language, [System.Text.Encoding]::UTF8)), "language")
+  }
+  $mp.Add((New-Object System.Net.Http.StringContent("json", [System.Text.Encoding]::UTF8)), "response_format")
+  $msg.Content = $mp
+} elseif ($reqObj.bodyJson) {
   $msg.Content = New-Object System.Net.Http.StringContent($reqObj.bodyJson, [System.Text.Encoding]::UTF8, "application/json")
 }
 try {
@@ -2314,5 +2628,31 @@ mod tests {
         let plain_prose = "Sure, I can help build that hydration tracker once you clarify your target units.";
         let ex3 = extract_html_fence(plain_prose);
         assert!(normalize_widget_html(&ex3).is_err());
+    }
+
+    #[test]
+    fn enforces_https_on_cloud_urls_and_allows_loopback() {
+        assert!(validate_https_cloud_url("https://api.groq.com/openai/v1/chat/completions").is_ok());
+        assert!(validate_https_cloud_url("http://127.0.0.1:11434/api/chat").is_ok());
+        assert!(validate_https_cloud_url("http://localhost:8765/health").is_ok());
+        assert!(validate_https_cloud_url("http://api.groq.com/openai/v1").is_err());
+        assert!(validate_https_cloud_url("ftp://example.com").is_err());
+    }
+
+    #[test]
+    fn yellow_gates_power_timer_and_email_draft_while_allowing_abort() {
+        let cfg = AssistantConfig::default();
+        assert_eq!(
+            classify_tool_call("schedule_power_countdown", &serde_json::json!({ "action": "shutdown", "minutes": 60 }), &cfg).decision,
+            "confirm"
+        );
+        assert_eq!(
+            classify_tool_call("compose_email_draft", &serde_json::json!({ "to": "a@b.com", "subject": "Hi" }), &cfg).decision,
+            "confirm"
+        );
+        assert_eq!(
+            classify_tool_call("abort_power_countdown", &serde_json::json!({}), &cfg).decision,
+            "allow"
+        );
     }
 }

@@ -16,7 +16,6 @@ import {
   cleanOldTempFiles,
   closeWindowByHwnd,
   extractExeIcon,
-  fetchGmailMessages,
   focusWindowStrict,
   formatLocalIsoDateFromDate,
   getHardwareVitals,
@@ -32,9 +31,10 @@ import {
   moveWidgetLayout,
   safeCreateFiles,
   safeSearchFiles,
+  schedulePowerCountdown,
+  abortPowerCountdown,
   setSystemBrightness,
   setSystemVolume,
-  summarizeGmailQuarantined,
   switchLayoutPreset,
   terminateBackgroundProcess,
   tileOpenWindows,
@@ -324,7 +324,7 @@ export const ASSISTANT_TOOL_CATALOG: AssistantToolDefinition[] = [
     label: "PC Power Action",
     category: "Desktop OS",
     defaultRiskTier: "confirm_required",
-    description: "Lock, sleep, signout, restart, or shut down PC (requires confirmation).",
+    description: "Lock, sleep, signout, restart, or shut down PC immediately (requires confirmation).",
     parameters: {
       type: "object",
       properties: {
@@ -335,6 +335,36 @@ export const ASSISTANT_TOOL_CATALOG: AssistantToolDefinition[] = [
       },
       required: ["action"],
     },
+  },
+  {
+    name: "schedule_power_countdown",
+    label: "Shutdown / Sleep Timer",
+    category: "Desktop OS",
+    defaultRiskTier: "confirm_required",
+    description:
+      "Schedule a timed Windows shutdown (shutdown -s -t), force shutdown (shutdown -s -f -t), or sleep countdown in minutes (requires confirmation).",
+    parameters: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["shutdown", "force_shutdown", "sleep"],
+        },
+        minutes: {
+          type: "number",
+          description: "Countdown minutes (1 to 1440, default 60)",
+        },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "abort_power_countdown",
+    label: "Cancel Shutdown / Sleep Timer",
+    category: "Desktop OS",
+    defaultRiskTier: "safe_action",
+    description: "Abort any active Windows shutdown or sleep timer immediately (shutdown -a).",
+    parameters: { type: "object", properties: {} },
   },
 
   // --- MilkyShell UI Controls (Tier 1 & Tier 2) ---
@@ -671,12 +701,21 @@ export const ASSISTANT_TOOL_CATALOG: AssistantToolDefinition[] = [
     parameters: { type: "object", properties: {} },
   },
   {
-    name: "summarize_gmail_inbox",
-    label: "Quarantined Gmail Summary",
-    category: "Info & Vitals",
-    defaultRiskTier: "safe_read",
-    description: "Summarize recent read-only Gmail messages using Quarantined Local LLM (tools: []).",
-    parameters: { type: "object", properties: {} },
+    name: "compose_email_draft",
+    label: "Draft Email in Gmail",
+    category: "MilkyShell UI",
+    defaultRiskTier: "confirm_required",
+    description:
+      "Prepare a new email draft (recipient, subject, body) and open pre-filled Gmail Compose for final user review & sending (requires confirmation).",
+    parameters: {
+      type: "object",
+      properties: {
+        to: { type: "string", description: "Recipient email or empty string" },
+        subject: { type: "string", description: "Email subject line" },
+        body: { type: "string", description: "Draft email message body" },
+      },
+      required: ["subject", "body"],
+    },
   },
 ];
 
@@ -838,7 +877,7 @@ export function normalizeDateIsoInput(rawDate?: unknown): string {
 }
 
 export function stripWakeWordPrefix(raw: string, configuredWakeWord?: string): string {
-  const trimmed = raw.trim();
+  let text = raw.trim();
   const candidates = [
     configuredWakeWord?.trim(),
     "wake up milky",
@@ -848,14 +887,24 @@ export function stripWakeWordPrefix(raw: string, configuredWakeWord?: string): s
     "wake up daddy's",
   ].filter((x): x is string => Boolean(x && x.length > 0));
 
+  let matchedSpecific = false;
   for (const phrase of candidates) {
     const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const re = new RegExp(`^(?:(?:hey|ok|okay)\\s+)?${escaped}[\\s,.:;!?-]*`, "i");
-    if (re.test(trimmed)) {
-      return trimmed.replace(re, "").trim();
+    if (re.test(text)) {
+      text = text.replace(re, "").trim();
+      matchedSpecific = true;
+      break;
     }
   }
-  return trimmed;
+  if (!matchedSpecific) {
+    const dynamicWake = /^(?:(?:hey|ok|okay)\s+)?(?:wake\s+(?:up|u|you)|wakeup)\s+\S+[\s,.:;!?-]*/i;
+    if (dynamicWake.test(text)) {
+      text = text.replace(dynamicWake, "").trim();
+    }
+  }
+  text = text.replace(/(?:[,\s]+(?:full\s*stop|dot)[.!?,]*)$/i, "").trim();
+  return text;
 }
 
 export function isAuthoritativeDateTimeQuestion(rawInput: string): boolean {
@@ -1209,6 +1258,29 @@ export async function executeApprovedTool(
       }
       await executePowerAction(raw as PowerAction);
       return { ok: true, summary: `Executed power action: ${raw}` };
+    }
+
+    case "schedule_power_countdown": {
+      const act = String(args.action ?? "shutdown").toLowerCase();
+      const mins = Math.max(1, Math.min(1440, Math.round(Number(args.minutes ?? 60) || 60)));
+      const seconds = mins * 60;
+      const force = act === "force_shutdown";
+      const kind: "shutdown" | "sleep" = act === "sleep" ? "sleep" : "shutdown";
+      const status = await schedulePowerCountdown(kind, seconds, force);
+      return {
+        ok: true,
+        summary: `Scheduled ${status.commandPreview} (${mins} min)`,
+        data: status,
+      };
+    }
+
+    case "abort_power_countdown": {
+      const status = await abortPowerCountdown();
+      return {
+        ok: true,
+        summary: "Aborted scheduled shutdown/sleep countdown (shutdown -a)",
+        data: status,
+      };
     }
 
     case "create_sticky_note": {
@@ -1639,18 +1711,18 @@ export async function executeApprovedTool(
       };
     }
 
-    case "summarize_gmail_inbox": {
-      const token = ctx.assistantConfig.gmailAccessToken ?? "";
-      const msgs = await fetchGmailMessages(token, 6);
-      const res = await summarizeGmailQuarantined(
-        ctx.assistantConfig,
-        msgs,
-        `gmail-${Date.now()}`
-      );
+    case "compose_email_draft": {
+      const to = String(args.to ?? "").trim();
+      const subject = String(args.subject ?? "Draft from MilkyShell").trim();
+      const body = String(args.body ?? "").trim();
+      const params = new URLSearchParams({ view: "cm", fs: "1" });
+      if (to) params.set("to", to);
+      if (subject) params.set("su", subject);
+      if (body) params.set("body", body);
+      await launchTarget(`https://mail.google.com/mail/?${params.toString()}`);
       return {
         ok: true,
-        summary: `[Quarantined tools:[]] ${res.summary}`,
-        data: res,
+        summary: `Opened Gmail draft${to ? ` to ${to}` : ""}: "${subject}"`,
       };
     }
 
@@ -1960,6 +2032,31 @@ export function tryParseDirectToolPlan(
     return {
       toolName: "close_window",
       arguments: { query: closeMatch[1].trim() },
+    };
+  }
+  if (/^(?:cancel|abort|stop)\s+(?:the\s+)?(?:shutdown|sleep|power)(?:\s+timer)?$/i.test(input)) {
+    return { toolName: "abort_power_countdown", arguments: {} };
+  }
+  const timerMatch = lower.match(
+    /(?:force\s+)?(shutdown|shut down|sleep)\s+(?:in|after)\s+(\d+)\s*(min|mins|minute|minutes|hr|hrs|hour|hours|sec|secs|second|seconds)?/
+  );
+  if (timerMatch) {
+    const rawNum = Number(timerMatch[2]) || 60;
+    const unit = timerMatch[3] ?? "min";
+    const mins = unit.startsWith("h")
+      ? rawNum * 60
+      : unit.startsWith("s")
+        ? Math.max(1, Math.round(rawNum / 60))
+        : rawNum;
+    const act =
+      timerMatch[1] === "sleep"
+        ? "sleep"
+        : lower.includes("force")
+          ? "force_shutdown"
+          : "shutdown";
+    return {
+      toolName: "schedule_power_countdown",
+      arguments: { action: act, minutes: mins },
     };
   }
   if (/^(lock|sleep|shutdown|restart)\b/.test(lower)) {

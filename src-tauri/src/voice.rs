@@ -12,7 +12,8 @@ use std::sync::{
     Arc, Mutex, OnceLock,
 };
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use tauri::{AppHandle, Emitter};
 
 static SIDECAR_PROCESS: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
@@ -75,13 +76,22 @@ pub struct VoiceTelemetryEvent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceTranscriptEvent {
-    pub kind: String, // "command" | "armed"
+    pub kind: String, // "command" | "armed" | "dictating" | "heard"
     pub text: String,
     pub raw_text: String,
     pub wake_matched: bool,
     pub device_name: String,
     pub engine: String,
     pub confidence: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudFallbackEvent {
+    pub stage: String, // "stt" | "llm"
+    pub reason: String,
+    pub switched_to: String,
+    pub timestamp_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +108,14 @@ pub struct VoiceListenerConfig {
     pub ears_model: String,
     #[serde(default)]
     pub voice_model: String,
+    #[serde(default)]
+    pub ai_engine_mode: String,
+    #[serde(default)]
+    pub groq_base_url: String,
+    #[serde(default)]
+    pub groq_api_key: String,
+    #[serde(default)]
+    pub groq_stt_model: String,
 }
 
 impl Default for VoiceListenerConfig {
@@ -112,9 +130,14 @@ impl Default for VoiceListenerConfig {
                 "MilkyShell".to_string(),
                 "MilkyWatch".to_string(),
                 "Milky".to_string(),
+                "dot".to_string(),
             ],
             ears_model: "faster-whisper-base-cpu".to_string(),
             voice_model: "windows-sapi".to_string(),
+            ai_engine_mode: "offline".to_string(),
+            groq_base_url: "https://api.groq.com/openai/v1".to_string(),
+            groq_api_key: String::new(),
+            groq_stt_model: "whisper-large-v3-turbo".to_string(),
         }
     }
 }
@@ -375,6 +398,8 @@ pub struct VoiceRuntime {
     ptt_active: AtomicBool,
     tts_muted: AtomicBool,
     armed_until: Mutex<Option<Instant>>,
+    dictation_buffer: Mutex<String>,
+    models_activated: AtomicBool,
     stop_signal: AtomicBool,
     reselect_signal: AtomicBool,
     worker_running: AtomicBool,
@@ -389,6 +414,8 @@ impl VoiceRuntime {
             ptt_active: AtomicBool::new(false),
             tts_muted: AtomicBool::new(false),
             armed_until: Mutex::new(None),
+            dictation_buffer: Mutex::new(String::new()),
+            models_activated: AtomicBool::new(false),
             stop_signal: AtomicBool::new(false),
             reselect_signal: AtomicBool::new(false),
             worker_running: AtomicBool::new(false),
@@ -426,20 +453,43 @@ impl VoiceRuntime {
         }
     }
 
-    pub fn take_armed_active(&self) -> bool {
+    pub fn clear_dictation(&self) {
         if let Ok(mut guard) = self.armed_until.lock() {
-            if let Some(until) = *guard {
-                *guard = None;
-                return Instant::now() <= until;
-            }
+            *guard = None;
         }
-        false
+        if let Ok(mut buf) = self.dictation_buffer.lock() {
+            buf.clear();
+        }
+    }
+
+    pub fn set_dictation_buffer(&self, next: &str) -> String {
+        if let Ok(mut buf) = self.dictation_buffer.lock() {
+            *buf = next.trim().to_string();
+            return buf.clone();
+        }
+        next.trim().to_string()
+    }
+
+    pub fn append_dictation(&self, chunk: &str) -> String {
+        let piece = chunk.trim();
+        if let Ok(mut buf) = self.dictation_buffer.lock() {
+            if !piece.is_empty() {
+                if !buf.is_empty() {
+                    buf.push(' ');
+                }
+                buf.push_str(piece);
+            }
+            return buf.clone();
+        }
+        piece.to_string()
     }
 
     pub fn is_armed_active(&self) -> bool {
         if let Ok(guard) = self.armed_until.lock() {
             if let Some(until) = *guard {
-                return Instant::now() <= until;
+                if Instant::now() <= until {
+                    return true;
+                }
             }
         }
         false
@@ -899,7 +949,7 @@ pub fn extract_wake_and_command(raw: &str, configured_wake: &str) -> (bool, Stri
         vec![0usize]
     };
 
-    for offset in start_offsets {
+    for &offset in &start_offsets {
         if offset >= tokens.len() {
             continue;
         }
@@ -916,6 +966,37 @@ pub fn extract_wake_and_command(raw: &str, configured_wake: &str) -> (bool, Stri
                     return (true, rest);
                 }
             }
+        }
+    }
+
+    // Fallback: flexible "wake up <any word>" (or "wakeup <any>" / "wake u <any>" / "wake you <any>")
+    for &offset in &start_offsets {
+        if offset >= tokens.len() {
+            continue;
+        }
+        let rem_tokens = &tokens[offset..];
+        let matched_len = if rem_tokens.len() >= 3
+            && rem_tokens[0] == "wake"
+            && matches!(rem_tokens[1].as_str(), "up" | "u" | "you")
+            && !rem_tokens[2].is_empty()
+        {
+            Some(offset + 3)
+        } else if rem_tokens.len() >= 2
+            && rem_tokens[0] == "wakeup"
+            && !rem_tokens[1].is_empty()
+        {
+            Some(offset + 2)
+        } else {
+            None
+        };
+        if let Some(drop_count) = matched_len {
+            let safe_drop = drop_count.min(raw_words.len());
+            let rest = raw_words[safe_drop..]
+                .join(" ")
+                .trim_start_matches(|c: char| ",.:;!?- ".contains(c))
+                .trim()
+                .to_string();
+            return (true, rest);
         }
     }
 
@@ -945,6 +1026,44 @@ pub fn extract_wake_and_command(raw: &str, configured_wake: &str) -> (bool, Stri
     }
 
     (false, trimmed.to_string())
+}
+
+/// Detects trailing voice submit cue ("dot" / "full stop" / "dot.") and returns `(clean_prompt, has_dot)`.
+pub fn detect_and_strip_dot_cue(raw: &str) -> (String, bool) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (String::new(), false);
+    }
+    let no_trail_punct = trimmed
+        .trim_end_matches(|c: char| ".!?,;: ".contains(c))
+        .trim();
+    let lower = no_trail_punct.to_lowercase();
+
+    for suffix in [" full stop", " fullstop", " dot"] {
+        if lower == suffix.trim() {
+            return (String::new(), true);
+        }
+        if lower.ends_with(suffix) {
+            let cutoff = no_trail_punct.len() - suffix.len();
+            let clean = no_trail_punct[..cutoff]
+                .trim_end_matches(|c: char| ",.;:!?- ".contains(c))
+                .trim()
+                .to_string();
+            return (clean, true);
+        }
+    }
+    (trimmed.to_string(), false)
+}
+
+pub fn is_voice_cancel_cue(raw: &str) -> bool {
+    let lower = raw
+        .trim()
+        .trim_end_matches(|c: char| ".!?, ".contains(c))
+        .to_lowercase();
+    matches!(
+        lower.as_str(),
+        "cancel" | "never mind" | "nevermind" | "stop listening" | "clear prompt" | "abort"
+    )
 }
 
 struct SapiWorker {
@@ -1436,6 +1555,54 @@ unsafe fn open_wasapi_capture(requested_id: &str) -> Result<OpenedWasapiCapture,
     })
 }
 
+fn try_groq_whisper_transcribe(
+    base_url: &str,
+    api_key: &str,
+    stt_model: &str,
+    vocab_hint: &str,
+    wav_bytes: &[u8],
+) -> Result<String, String> {
+    let model = if stt_model.trim().is_empty() {
+        "whisper-large-v3-turbo"
+    } else {
+        stt_model.trim()
+    };
+    let endpoint = format!("{}/audio/transcriptions", base_url.trim_end_matches('/'));
+    let envelope = serde_json::json!({
+        "endpoint": endpoint,
+        "apiKey": api_key.trim(),
+        "multipartWavBase64": BASE64.encode(wav_bytes),
+        "model": model,
+        "prompt": vocab_hint,
+        "language": "en",
+    })
+    .to_string();
+    let json = crate::assistant::run_windows_https_json(&envelope)?;
+    Ok(json
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string())
+}
+
+fn emit_cloud_fallback(app: &AppHandle, stage: &str, reason: String, switched_to: &str) {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let _ = app.emit_to(
+        "desktop-canvas",
+        "milkyshell:cloud-fallback",
+        CloudFallbackEvent {
+            stage: stage.to_string(),
+            reason,
+            switched_to: switched_to.to_string(),
+            timestamp_ms: ts,
+        },
+    );
+}
+
 fn transcribe_and_dispatch(
     runtime: &Arc<VoiceRuntime>,
     app: &AppHandle,
@@ -1446,7 +1613,8 @@ fn transcribe_and_dispatch(
     device_kind: &str,
     device_id: &str,
     cfg: &VoiceListenerConfig,
-    was_ptt_or_armed: bool,
+    from_ptt: bool,
+    from_armed: bool,
 ) {
     let normalized = normalize_speech_pcm16(&samples);
     let wav_bytes = if normalized.is_empty() {
@@ -1469,88 +1637,132 @@ fn transcribe_and_dispatch(
             device_id: device_id.to_string(),
             device_name: device_name.to_string(),
             device_kind: device_kind.to_string(),
-            engine: "Processing".to_string(),
+            engine: if cfg.ai_engine_mode == "online" && !cfg.groq_api_key.trim().is_empty() {
+                format!("Groq STT ({})", if cfg.groq_stt_model.is_empty() { "whisper-large-v3-turbo" } else { &cfg.groq_stt_model })
+            } else {
+                "Local Processing".to_string()
+            },
             error_message: None,
         },
     );
 
     let vocab_hint = if cfg.personal_vocabulary.is_empty() {
-        cfg.wake_word.clone()
+        format!("{}, dot", cfg.wake_word)
     } else {
-        format!("{}, {}", cfg.wake_word, cfg.personal_vocabulary.join(", "))
+        format!("{}, dot, {}", cfg.wake_word, cfg.personal_vocabulary.join(", "))
     };
 
-    let (raw_text, engine, conf) = if let Some(sidecar_txt) =
-        try_sidecar_transcribe_bytes(&cfg.voice_sidecar_url, &vocab_hint, &cfg.ears_model, &wav_bytes)
-    {
-        (sidecar_txt, format!("Whisper ({})", cfg.ears_model), 0.92)
+    let mut online_stt_attempted = false;
+    let groq_result = if cfg.ai_engine_mode == "online" && !cfg.groq_api_key.trim().is_empty() {
+        online_stt_attempted = true;
+        Some(try_groq_whisper_transcribe(
+            &cfg.groq_base_url,
+            &cfg.groq_api_key,
+            &cfg.groq_stt_model,
+            &vocab_hint,
+            &wav_bytes,
+        ))
     } else {
-        let spawned_sidecar = ensure_voice_sidecar_started(&cfg.voice_sidecar_url);
-        if !*sapi_unavailable {
-            let wav_path = std::env::temp_dir().join("milkyshell_voice_utt.wav");
-            if fs::write(&wav_path, &wav_bytes).is_ok() {
-                if sapi_opt.is_none() {
-                    match SapiWorker::spawn(&cfg.wake_word) {
-                        Ok(worker) => *sapi_opt = Some(worker),
-                        Err(_) => *sapi_unavailable = true,
-                    }
-                }
-                let mut recognized = (String::new(), 0.0f32);
-                if let Some(worker) = sapi_opt.as_mut() {
-                    match worker.recognize_wav(&cfg.wake_word, &wav_path) {
-                        Ok(res) => recognized = res,
-                        Err(_) => {
-                            *sapi_opt = None;
+        None
+    };
+
+    let (raw_text, engine, conf) = if let Some(Ok(txt)) = groq_result.as_ref() {
+        if !txt.trim().is_empty() {
+            let stt_name = if cfg.groq_stt_model.trim().is_empty() {
+                "whisper-large-v3-turbo"
+            } else {
+                cfg.groq_stt_model.trim()
+            };
+            (txt.clone(), format!("Groq ({stt_name})"), 0.96)
+        } else {
+            return;
+        }
+    } else {
+        if let Some(Err(groq_err)) = groq_result {
+            emit_cloud_fallback(app, "stt", groq_err, "Local Whisper / SAPI");
+        } else if online_stt_attempted {
+            emit_cloud_fallback(
+                app,
+                "stt",
+                "Groq Whisper returned an empty transcript".to_string(),
+                "Local Whisper / SAPI",
+            );
+        }
+        if let Some(sidecar_txt) = try_sidecar_transcribe_bytes(
+            &cfg.voice_sidecar_url,
+            &vocab_hint,
+            &cfg.ears_model,
+            &wav_bytes,
+        ) {
+            (sidecar_txt, format!("Whisper ({})", cfg.ears_model), 0.92)
+        } else {
+            let spawned_sidecar = ensure_voice_sidecar_started(&cfg.voice_sidecar_url);
+            if !*sapi_unavailable {
+                let wav_path = std::env::temp_dir().join("milkyshell_voice_utt.wav");
+                if fs::write(&wav_path, &wav_bytes).is_ok() {
+                    if sapi_opt.is_none() {
+                        match SapiWorker::spawn(&cfg.wake_word) {
+                            Ok(worker) => *sapi_opt = Some(worker),
+                            Err(_) => *sapi_unavailable = true,
                         }
                     }
-                }
-                let _ = fs::remove_file(&wav_path);
-                if !recognized.0.is_empty() {
-                    (recognized.0, "Windows SAPI (Native)".to_string(), recognized.1)
-                } else {
-                    if *sapi_unavailable {
-                        emit_telemetry(
-                            app,
-                            VoiceTelemetryEvent {
-                                state: "error".to_string(),
-                                rms: 0.0,
-                                peak: 0.0,
-                                device_id: device_id.to_string(),
-                                device_name: device_name.to_string(),
-                                device_kind: device_kind.to_string(),
-                                engine: "STT Booting".to_string(),
-                                error_message: Some(if spawned_sidecar {
-                                    "Starting Whisper voice sidecar on 127.0.0.1:8765...".to_string()
-                                } else {
-                                    "Voice sidecar offline & Windows SAPI unavailable".to_string()
-                                }),
-                            },
-                        );
+                    let mut recognized = (String::new(), 0.0f32);
+                    if let Some(worker) = sapi_opt.as_mut() {
+                        match worker.recognize_wav(&cfg.wake_word, &wav_path) {
+                            Ok(res) => recognized = res,
+                            Err(_) => {
+                                *sapi_opt = None;
+                            }
+                        }
                     }
+                    let _ = fs::remove_file(&wav_path);
+                    if !recognized.0.is_empty() {
+                        (recognized.0, "Windows SAPI (Native)".to_string(), recognized.1)
+                    } else {
+                        if *sapi_unavailable {
+                            emit_telemetry(
+                                app,
+                                VoiceTelemetryEvent {
+                                    state: "error".to_string(),
+                                    rms: 0.0,
+                                    peak: 0.0,
+                                    device_id: device_id.to_string(),
+                                    device_name: device_name.to_string(),
+                                    device_kind: device_kind.to_string(),
+                                    engine: "STT Booting".to_string(),
+                                    error_message: Some(if spawned_sidecar {
+                                        "Starting Whisper voice sidecar on 127.0.0.1:8765...".to_string()
+                                    } else {
+                                        "Voice sidecar offline & Windows SAPI unavailable".to_string()
+                                    }),
+                                },
+                            );
+                        }
+                        return;
+                    }
+                } else {
                     return;
                 }
             } else {
+                emit_telemetry(
+                    app,
+                    VoiceTelemetryEvent {
+                        state: "error".to_string(),
+                        rms: 0.0,
+                        peak: 0.0,
+                        device_id: device_id.to_string(),
+                        device_name: device_name.to_string(),
+                        device_kind: device_kind.to_string(),
+                        engine: "STT Booting".to_string(),
+                        error_message: Some(if spawned_sidecar {
+                            "Starting Whisper voice sidecar on 127.0.0.1:8765...".to_string()
+                        } else {
+                            "Voice sidecar offline & Windows SAPI unavailable".to_string()
+                        }),
+                    },
+                );
                 return;
             }
-        } else {
-            emit_telemetry(
-                app,
-                VoiceTelemetryEvent {
-                    state: "error".to_string(),
-                    rms: 0.0,
-                    peak: 0.0,
-                    device_id: device_id.to_string(),
-                    device_name: device_name.to_string(),
-                    device_kind: device_kind.to_string(),
-                    engine: "STT Booting".to_string(),
-                    error_message: Some(if spawned_sidecar {
-                        "Starting Whisper voice sidecar on 127.0.0.1:8765...".to_string()
-                    } else {
-                        "Voice sidecar offline & Windows SAPI unavailable".to_string()
-                    }),
-                },
-            );
-            return;
         }
     };
 
@@ -1562,19 +1774,22 @@ fn transcribe_and_dispatch(
 
     let (wake_hit, remainder) = extract_wake_and_command(&clean_raw, &cfg.wake_word);
 
-    if was_ptt_or_armed {
-        let cmd_text = if wake_hit && !remainder.is_empty() {
+    // Push-to-Talk: sends directly upon release (also strips optional trailing "dot")
+    if from_ptt {
+        let base_text = if wake_hit && !remainder.is_empty() {
             remainder
         } else {
             clean_raw.clone()
         };
-        if !cmd_text.is_empty() {
+        let (clean_cmd, _) = detect_and_strip_dot_cue(&base_text);
+        if !clean_cmd.is_empty() {
+            runtime.clear_dictation();
             let _ = app.emit_to(
                 "desktop-canvas",
                 "milkyshell:voice-transcript",
                 VoiceTranscriptEvent {
                     kind: "command".to_string(),
-                    text: cmd_text,
+                    text: clean_cmd,
                     raw_text: clean_raw,
                     wake_matched: wake_hit,
                     device_name: device_name.to_string(),
@@ -1586,9 +1801,14 @@ fn transcribe_and_dispatch(
         return;
     }
 
+    // Two-stage flow:
+    // Stage 1: First wake word (bare "wake up <word>") warms/activates all models & arms 30s dictation window.
+    // Stage 2: Subsequent wake word + prompt (or speaking while armed) accumulates text and auto-sends on trailing "dot".
     if wake_hit {
+        let was_activated = runtime.models_activated.swap(true, Ordering::SeqCst);
         if remainder.is_empty() {
-            runtime.arm_wake_window(Duration::from_secs(12));
+            runtime.clear_dictation();
+            runtime.arm_wake_window(Duration::from_secs(30));
             let _ = app.emit_to(
                 "desktop-canvas",
                 "milkyshell:voice-transcript",
@@ -1602,13 +1822,68 @@ fn transcribe_and_dispatch(
                     confidence: conf,
                 },
             );
-        } else {
+            return;
+        }
+
+        if is_voice_cancel_cue(&remainder) {
+            runtime.clear_dictation();
             let _ = app.emit_to(
                 "desktop-canvas",
                 "milkyshell:voice-transcript",
                 VoiceTranscriptEvent {
-                    kind: "command".to_string(),
-                    text: remainder,
+                    kind: "heard".to_string(),
+                    text: "Voice prompt cancelled.".to_string(),
+                    raw_text: clean_raw,
+                    wake_matched: true,
+                    device_name: device_name.to_string(),
+                    engine,
+                    confidence: conf,
+                },
+            );
+            return;
+        }
+
+        let (stripped, has_dot) = detect_and_strip_dot_cue(&remainder);
+        if has_dot {
+            let final_cmd = if stripped.is_empty() {
+                runtime.append_dictation("")
+            } else {
+                let prev = runtime.append_dictation("");
+                if !was_activated || prev.is_empty() {
+                    stripped
+                } else {
+                    runtime.append_dictation(&stripped)
+                }
+            };
+            runtime.clear_dictation();
+            if !final_cmd.is_empty() {
+                let _ = app.emit_to(
+                    "desktop-canvas",
+                    "milkyshell:voice-transcript",
+                    VoiceTranscriptEvent {
+                        kind: "command".to_string(),
+                        text: final_cmd,
+                        raw_text: clean_raw,
+                        wake_matched: true,
+                        device_name: device_name.to_string(),
+                        engine,
+                        confidence: conf,
+                    },
+                );
+            }
+        } else {
+            let buffered = if was_activated {
+                runtime.set_dictation_buffer(&stripped)
+            } else {
+                runtime.set_dictation_buffer(&stripped)
+            };
+            runtime.arm_wake_window(Duration::from_secs(30));
+            let _ = app.emit_to(
+                "desktop-canvas",
+                "milkyshell:voice-transcript",
+                VoiceTranscriptEvent {
+                    kind: "dictating".to_string(),
+                    text: buffered,
                     raw_text: clean_raw,
                     wake_matched: true,
                     device_name: device_name.to_string(),
@@ -1617,21 +1892,78 @@ fn transcribe_and_dispatch(
                 },
             );
         }
-    } else {
-        let _ = app.emit_to(
-            "desktop-canvas",
-            "milkyshell:voice-transcript",
-            VoiceTranscriptEvent {
-                kind: "heard".to_string(),
-                text: clean_raw.clone(),
-                raw_text: clean_raw,
-                wake_matched: false,
-                device_name: device_name.to_string(),
-                engine,
-                confidence: conf,
-            },
-        );
+        return;
     }
+
+    if from_armed {
+        if is_voice_cancel_cue(&clean_raw) {
+            runtime.clear_dictation();
+            let _ = app.emit_to(
+                "desktop-canvas",
+                "milkyshell:voice-transcript",
+                VoiceTranscriptEvent {
+                    kind: "heard".to_string(),
+                    text: "Voice prompt cancelled.".to_string(),
+                    raw_text: clean_raw,
+                    wake_matched: false,
+                    device_name: device_name.to_string(),
+                    engine,
+                    confidence: conf,
+                },
+            );
+            return;
+        }
+        let (stripped, has_dot) = detect_and_strip_dot_cue(&clean_raw);
+        let combined = runtime.append_dictation(&stripped);
+        if has_dot {
+            runtime.clear_dictation();
+            if !combined.is_empty() {
+                let _ = app.emit_to(
+                    "desktop-canvas",
+                    "milkyshell:voice-transcript",
+                    VoiceTranscriptEvent {
+                        kind: "command".to_string(),
+                        text: combined,
+                        raw_text: clean_raw,
+                        wake_matched: true,
+                        device_name: device_name.to_string(),
+                        engine,
+                        confidence: conf,
+                    },
+                );
+            }
+        } else {
+            runtime.arm_wake_window(Duration::from_secs(30));
+            let _ = app.emit_to(
+                "desktop-canvas",
+                "milkyshell:voice-transcript",
+                VoiceTranscriptEvent {
+                    kind: "dictating".to_string(),
+                    text: combined,
+                    raw_text: clean_raw,
+                    wake_matched: true,
+                    device_name: device_name.to_string(),
+                    engine,
+                    confidence: conf,
+                },
+            );
+        }
+        return;
+    }
+
+    let _ = app.emit_to(
+        "desktop-canvas",
+        "milkyshell:voice-transcript",
+        VoiceTranscriptEvent {
+            kind: "heard".to_string(),
+            text: clean_raw.clone(),
+            raw_text: clean_raw,
+            wake_matched: false,
+            device_name: device_name.to_string(),
+            engine,
+            confidence: conf,
+        },
+    );
 }
 
 fn run_capture_worker(runtime: Arc<VoiceRuntime>, app: AppHandle) {
@@ -1804,6 +2136,7 @@ fn run_capture_worker(runtime: Arc<VoiceRuntime>, app: AppHandle) {
                             &capture.device_id,
                             &cur_cfg,
                             true,
+                            false,
                         );
                     }
                     utt_buf.clear();
@@ -1888,7 +2221,7 @@ fn run_capture_worker(runtime: Arc<VoiceRuntime>, app: AppHandle) {
                             silence_frames = 0;
                             if utt_buf.len() >= MIN_UTTERANCE_SAMPLES {
                                 let captured = std::mem::take(&mut utt_buf);
-                                let armed_used = runtime.take_armed_active();
+                                let armed_used = runtime.is_armed_active();
                                 transcribe_and_dispatch(
                                     &runtime,
                                     &app,
@@ -1899,6 +2232,7 @@ fn run_capture_worker(runtime: Arc<VoiceRuntime>, app: AppHandle) {
                                     &capture.device_kind,
                                     &capture.device_id,
                                     &cur_cfg,
+                                    false,
                                     armed_used,
                                 );
                             } else {
@@ -2055,6 +2389,34 @@ mod tests {
         assert_eq!(
             extract_wake_and_command("just random youtube audio", "Wake up Milky"),
             (false, "just random youtube audio".to_string())
+        );
+        assert_eq!(
+            extract_wake_and_command("Wake up Jarvis open notepad dot", "Wake up Milky"),
+            (true, "open notepad dot".to_string())
+        );
+        assert_eq!(
+            extract_wake_and_command("hey wake up Friday", "Wake up Milky"),
+            (true, "".to_string())
+        );
+    }
+
+    #[test]
+    fn dot_cue_detector_strips_trailing_dot_and_preserves_middle_words() {
+        assert_eq!(
+            detect_and_strip_dot_cue("create a note buy milk dot."),
+            ("create a note buy milk".to_string(), true)
+        );
+        assert_eq!(
+            detect_and_strip_dot_cue("set brightness to 60 dot"),
+            ("set brightness to 60".to_string(), true)
+        );
+        assert_eq!(
+            detect_and_strip_dot_cue("dot"),
+            ("".to_string(), true)
+        );
+        assert_eq!(
+            detect_and_strip_dot_cue("dot matrix printer status"),
+            ("dot matrix printer status".to_string(), false)
         );
     }
 

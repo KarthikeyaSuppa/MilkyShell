@@ -266,6 +266,18 @@ export interface AssistantConfig {
   gmailClientId?: string;
   gmailAccessToken?: string;
   gmailRefreshToken?: string;
+  aiEngineMode?: "online" | "offline";
+  groqChatModel?: string;
+  groqSttModel?: string;
+  lastCloudTransitionReason?: string;
+  lastCloudTransitionAt?: number;
+}
+
+export interface CloudFallbackEvent {
+  stage: "stt" | "llm";
+  reason: string;
+  switchedTo: string;
+  timestampMs: number;
 }
 
 export interface CrashBootStatus {
@@ -426,7 +438,7 @@ export interface VoiceTelemetryEvent {
 }
 
 export interface VoiceTranscriptEvent {
-  kind: "command" | "armed" | "heard";
+  kind: "command" | "armed" | "dictating" | "heard";
   text: string;
   rawText: string;
   wakeMatched: boolean;
@@ -547,9 +559,11 @@ export interface OllamaHistoryMessage {
   content: string;
   toolCalls?: unknown[];
   toolName?: string;
+  toolCallId?: string;
 }
 
 export interface ProposedToolCall {
+  id?: string;
   name: string;
   arguments: Record<string, unknown>;
 }
@@ -561,6 +575,8 @@ export interface OllamaTurnResponse {
   modelUsed: string;
   durationMs: number;
   doneReason: string;
+  providerUsed?: string;
+  fallbackFromCloudReason?: string | null;
 }
 
 export interface PendingToolConfirmation {

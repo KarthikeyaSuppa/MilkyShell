@@ -4,8 +4,10 @@ import {
   ArrowUp,
   Check,
   CheckCircle2,
+  Cloud,
   Cpu,
   Download,
+  HardDrive,
   Lock,
   Maximize2,
   MessageSquare,
@@ -32,6 +34,7 @@ import {
   AssistantRuntimeStatus,
   AudioInputDeviceInfo,
   ChatMessageEntry,
+  CloudFallbackEvent,
   PendingToolConfirmation,
   ToolCallAuditEntry,
   VoiceTelemetryEvent,
@@ -75,6 +78,12 @@ interface AssistantWatchWidgetProps {
   pttActive: boolean;
   lastHeardSpeech?: string | null;
   onClearLastHeard?: () => void;
+  dictatingDraft?: string | null;
+  onClearDictatingDraft?: () => void;
+  cloudTransitionNotice?: CloudFallbackEvent | null;
+  onClearCloudTransitionNotice?: () => void;
+  aiOnlineReady?: boolean;
+  onStartAllAiModels?: (mode?: "online" | "offline") => Promise<void>;
   bgOpacity: number;
   isSelectedForTransparency: boolean;
   onSelectForTransparency: () => void;
@@ -108,6 +117,12 @@ export function AssistantWatchWidget({
   pttActive,
   lastHeardSpeech,
   onClearLastHeard,
+  dictatingDraft,
+  onClearDictatingDraft,
+  cloudTransitionNotice,
+  onClearCloudTransitionNotice,
+  aiOnlineReady,
+  onStartAllAiModels,
   bgOpacity,
   isSelectedForTransparency,
   onSelectForTransparency,
@@ -310,31 +325,78 @@ export function AssistantWatchWidget({
           >
             AI Watch
           </span>
-          <span
+          <button
+            type="button"
+            onClick={() => {
+              const nextMode = config.aiEngineMode === "online" ? "offline" : "online";
+              if (onStartAllAiModels) {
+                void onStartAllAiModels(nextMode);
+              } else {
+                onUpdateConfig({ aiEngineMode: nextMode });
+              }
+            }}
             title={
-              runtimeStatus?.ollamaRunning
-                ? `Ollama live · ${activeModelShort}`
-                : "Ollama sleeping/offline (Direct Tool Router active)"
+              config.aiEngineMode === "online"
+                ? `Online Groq Mode (${config.groqChatModel || "openai/gpt-oss-120b"}) · click to switch Offline`
+                : `Offline Local Mode (${activeModelShort}) · click to switch Online Groq`
             }
             style={{
               fontSize: 9,
-              fontWeight: 700,
+              fontWeight: 750,
               fontFamily: "var(--font-mono)",
               padding: "1px 6px",
               borderRadius: 999,
-              background: modeTone.pillBg,
-              border: "1px solid rgba(255,255,255,0.2)",
+              background:
+                config.aiEngineMode === "online"
+                  ? "rgba(56, 189, 248, 0.28)"
+                  : modeTone.pillBg,
+              border:
+                config.aiEngineMode === "online"
+                  ? "1px solid rgba(125, 211, 252, 0.55)"
+                  : "1px solid rgba(255,255,255,0.2)",
               color: "#ffffff",
               whiteSpace: "nowrap",
               overflow: "hidden",
               textOverflow: "ellipsis",
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 3,
             }}
           >
-            {modeTone.label} · {vramUsedGb}/{vramTotalGb}G
-          </span>
+            {config.aiEngineMode === "online" ? <Cloud size={9} /> : <HardDrive size={9} />}
+            <span>
+              {config.aiEngineMode === "online"
+                ? aiOnlineReady
+                  ? "ONLINE · GROQ"
+                  : "ONLINE"
+                : `${modeTone.label} · ${vramUsedGb}/${vramTotalGb}G`}
+            </span>
+          </button>
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          <button
+            type="button"
+            onClick={() =>
+              void (onStartAllAiModels
+                ? onStartAllAiModels(config.aiEngineMode === "online" ? "online" : "offline")
+                : onStartOllama())
+            }
+            title={
+              config.aiEngineMode === "online"
+                ? "Start / Verify Groq Online Pipeline"
+                : "Start Local Ollama Engine"
+            }
+            style={bezelIconBtn(
+              config.aiEngineMode === "online"
+                ? Boolean(aiOnlineReady)
+                : Boolean(runtimeStatus?.ollamaRunning)
+            )}
+          >
+            <Power size={10.5} />
+          </button>
+
           <button
             type="button"
             onClick={() =>
@@ -762,6 +824,60 @@ export function AssistantWatchWidget({
             )}
           </div>
 
+          {/* Cloud -> Local Fallback Banner */}
+          {cloudTransitionNotice && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 6,
+                padding: "4px 8px",
+                borderRadius: 11,
+                background: "rgba(245, 158, 11, 0.2)",
+                border: "1px solid rgba(251, 191, 36, 0.55)",
+                fontSize: 9.2,
+                color: "#fef3c7",
+                flexShrink: 0,
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => onOpenExpanded("resources")}
+                title="Open Settings to inspect exact cloud transition diagnostics"
+                style={{
+                  border: "none",
+                  background: "transparent",
+                  color: "inherit",
+                  padding: 0,
+                  textAlign: "left",
+                  cursor: "pointer",
+                  flex: 1,
+                  minWidth: 0,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                Cloud err &rarr; switched to Local ({cloudTransitionNotice.reason.slice(0, 46)}) · Tap Settings
+              </button>
+              <button
+                type="button"
+                onClick={() => onClearCloudTransitionNotice?.()}
+                style={{
+                  border: "none",
+                  background: "transparent",
+                  color: "rgba(255,255,255,0.75)",
+                  cursor: "pointer",
+                  padding: 0,
+                  display: "flex",
+                }}
+              >
+                <X size={10} />
+              </button>
+            </div>
+          )}
+
           {/* Live Voice Input / Wake Word Strip */}
           {(config.wakeEnabled ||
             pttActive ||
@@ -830,7 +946,7 @@ export function AssistantWatchWidget({
                   }}
                 >
                   {voiceTelemetry.state === "armed"
-                    ? "Wake heard — speak command..."
+                    ? "Awake — speak prompt + say 'dot'..."
                     : voiceTelemetry.state === "transcribing"
                       ? `Recognizing (${deviceKindTag})...`
                       : voiceTelemetry.state === "error"
@@ -860,6 +976,71 @@ export function AssistantWatchWidget({
                   }}
                 />
               </div>
+            </div>
+          )}
+
+          {dictatingDraft && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 6,
+                padding: "4px 8px",
+                borderRadius: 12,
+                background: "rgba(56, 189, 248, 0.22)",
+                border: "1px solid rgba(125, 211, 252, 0.55)",
+                fontSize: 9.5,
+                color: "#f0f9ff",
+                flexShrink: 0,
+              }}
+            >
+              <span
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
+                Draft: &ldquo;{dictatingDraft}&rdquo; · say &ldquo;dot&rdquo; to send
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const cmd = dictatingDraft;
+                  onClearDictatingDraft?.();
+                  void onSendPrompt(cmd);
+                }}
+                title="Send dictated draft now"
+                style={{
+                  border: "none",
+                  background: "rgba(34,197,94,0.35)",
+                  color: "#fff",
+                  borderRadius: 999,
+                  padding: "2px 6px",
+                  fontSize: 9,
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                Send
+              </button>
+              <button
+                type="button"
+                onClick={() => onClearDictatingDraft?.()}
+                style={{
+                  border: "none",
+                  background: "transparent",
+                  color: "rgba(255,255,255,0.75)",
+                  cursor: "pointer",
+                  padding: 0,
+                  display: "flex",
+                }}
+              >
+                <X size={10} />
+              </button>
             </div>
           )}
 
@@ -1314,6 +1495,74 @@ export function AssistantWatchWidget({
             paddingRight: 2,
           }}
         >
+          {/* Dual AI Engine Mode Switcher: Online Groq Cloud vs Offline Local Ollama */}
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr",
+              gap: 4,
+            }}
+          >
+            <button
+              type="button"
+              onClick={() =>
+                void (onStartAllAiModels ? onStartAllAiModels("online") : onUpdateConfig({ aiEngineMode: "online" }))
+              }
+              style={{
+                borderRadius: 10,
+                padding: "5px 6px",
+                border:
+                  config.aiEngineMode === "online"
+                    ? "1px solid rgba(125, 211, 252, 0.8)"
+                    : "1px solid rgba(255,255,255,0.16)",
+                background:
+                  config.aiEngineMode === "online"
+                    ? "rgba(56, 189, 248, 0.28)"
+                    : "rgba(0,0,0,0.22)",
+                color: "#ffffff",
+                cursor: "pointer",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 5,
+                fontSize: 10,
+                fontWeight: 700,
+              }}
+            >
+              <Cloud size={11} />
+              <span>Online · Groq</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void (onStartAllAiModels ? onStartAllAiModels("offline") : onUpdateConfig({ aiEngineMode: "offline" }))
+              }
+              style={{
+                borderRadius: 10,
+                padding: "5px 6px",
+                border:
+                  config.aiEngineMode !== "online"
+                    ? "1px solid rgba(74, 222, 128, 0.78)"
+                    : "1px solid rgba(255,255,255,0.16)",
+                background:
+                  config.aiEngineMode !== "online"
+                    ? "rgba(34, 197, 94, 0.25)"
+                    : "rgba(0,0,0,0.22)",
+                color: "#ffffff",
+                cursor: "pointer",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 5,
+                fontSize: 10,
+                fontWeight: 700,
+              }}
+            >
+              <HardDrive size={11} />
+              <span>Offline · Local</span>
+            </button>
+          </div>
+
           {/* 3-Way Mode Switcher matching user's Active / Gaming / Idle cards */}
           <div
             style={{
@@ -1405,8 +1654,18 @@ export function AssistantWatchWidget({
           >
             <SubsystemTile
               title="Brain"
-              detail={config.mode === "gaming" ? "0.8B CPU" : config.activeModel}
-              active={Boolean(runtimeStatus?.ollamaRunning)}
+              detail={
+                config.aiEngineMode === "online"
+                  ? (config.groqChatModel || "gpt-oss-120b").split("/").pop() || "gpt-oss-120b"
+                  : config.mode === "gaming"
+                    ? "0.8B CPU"
+                    : config.activeModel
+              }
+              active={
+                config.aiEngineMode === "online"
+                  ? Boolean(aiOnlineReady || config.groqApiKey?.trim())
+                  : Boolean(runtimeStatus?.ollamaRunning)
+              }
               onClick={() => onOpenExpanded("resources")}
             />
             <SubsystemTile
@@ -1521,23 +1780,28 @@ export function AssistantWatchWidget({
 
           {/* Direct Runtime Actions */}
           <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-            {!runtimeStatus?.ollamaRunning ? (
-              <button
-                type="button"
-                onClick={() => void onStartOllama()}
-                style={modeActionBtn(true)}
-              >
-                <Power size={10} />
-                <span>Start Ollama</span>
-              </button>
-            ) : (
+            <button
+              type="button"
+              onClick={() =>
+                void (onStartAllAiModels
+                  ? onStartAllAiModels(config.aiEngineMode === "online" ? "online" : "offline")
+                  : onStartOllama())
+              }
+              style={modeActionBtn(true)}
+            >
+              <Power size={10} />
+              <span>
+                {config.aiEngineMode === "online" ? "Start Cloud AI" : "Start Local AI"}
+              </span>
+            </button>
+            {runtimeStatus?.ollamaRunning && (
               <button
                 type="button"
                 onClick={() => void onUnloadVram()}
                 style={modeActionBtn(false)}
               >
                 <Power size={10} />
-                <span>Unload 0G VRAM</span>
+                <span>Unload 0G</span>
               </button>
             )}
 

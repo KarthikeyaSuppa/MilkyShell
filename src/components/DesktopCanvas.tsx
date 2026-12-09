@@ -1254,6 +1254,12 @@ export function DesktopCanvas() {
             pttActive={assistant.pttActive}
             lastHeardSpeech={assistant.lastHeardSpeech}
             onClearLastHeard={assistant.clearLastHeardSpeech}
+            dictatingDraft={assistant.dictatingDraft}
+            onClearDictatingDraft={assistant.clearDictatingDraft}
+            cloudTransitionNotice={assistant.cloudTransitionNotice}
+            onClearCloudTransitionNotice={assistant.clearCloudTransitionNotice}
+            aiOnlineReady={assistant.aiOnlineReady}
+            onStartAllAiModels={assistant.startAllAiModels}
             bgOpacity={resolveWidgetBgOpacity(shellState, "assistant")}
             isSelectedForTransparency={selectedWidget === "assistant"}
             onSelectForTransparency={() => handleSelectWidget("assistant")}
@@ -1284,9 +1290,6 @@ export function DesktopCanvas() {
           saveStatus={saveStatus}
           bgOpacity={resolveWidgetBgOpacity(shellState, "sticky-notes")}
           isSelectedForTransparency={selectedWidget === "sticky-notes"}
-          assistantConfig={assistant.config}
-          onUpdateAssistantConfig={assistant.updateConfig}
-          onOpenAiGmailSettings={() => setAssistantModalTab("resources")}
           onSelectForTransparency={() => handleSelectWidget("sticky-notes")}
           onChangeViewMode={handleChangeViewMode}
           onSelectAlwaysOnNote={handleSelectAlwaysOnNote}
@@ -1370,6 +1373,8 @@ export function DesktopCanvas() {
               pullProgressLabel={assistant.pullProgressLabel}
               audioDevices={assistant.audioDevices}
               voiceTelemetry={assistant.voiceTelemetry}
+              cloudTransitionNotice={assistant.cloudTransitionNotice}
+              aiOnlineReady={assistant.aiOnlineReady}
               appVersion={assistant.appVersion}
               updateInfo={assistant.updateInfo}
               updateStatusMsg={assistant.updateStatusMsg}
@@ -1377,6 +1382,7 @@ export function DesktopCanvas() {
               onSendPrompt={assistant.sendPrompt}
               onUpdateConfig={assistant.updateConfig}
               onSetMode={assistant.setMode}
+              onStartAllAiModels={assistant.startAllAiModels}
               onRefreshStatus={assistant.refreshStatus}
               onRefreshAudioDevices={assistant.refreshAudioDevices}
               onCheckUpdates={assistant.checkUpdates}

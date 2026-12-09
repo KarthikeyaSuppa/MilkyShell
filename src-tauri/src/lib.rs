@@ -21,7 +21,7 @@ use assistant::{
     export_phase8_training_jsonl, generate_sandboxed_widget_html, get_offline_widget_starter,
     get_runtime_status,
     load_assistant_store, pull_ollama_model_stream, read_hardware_vitals, run_coder_playground,
-    run_groq_playground, run_ollama_chat_turn, save_assistant_store, start_ollama_daemon,
+    run_groq_playground, run_hybrid_chat_turn, save_assistant_store, start_ollama_daemon,
     test_llm_connection, unload_loaded_models, AssistantConfig, AssistantRuntimeStatus,
     AssistantStore, ConnectionTestResult, GroqCoderResponse, HardwareVitals,
     OllamaHistoryMessage, OllamaTurnResponse, SafetyGateDecision, ToolCallAuditEntry,
@@ -861,7 +861,7 @@ async fn assistant_ollama_chat_cmd(
 ) -> Result<OllamaTurnResponse, String> {
     let quarantine = quarantine_no_tools.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
-        run_ollama_chat_turn(
+        run_hybrid_chat_turn(
             &app,
             &config,
             history,
@@ -1512,6 +1512,7 @@ pub fn run() {
     let voice_for_panic = Arc::clone(&voice_runtime);
     let voice_for_tray = Arc::clone(&voice_runtime);
     let voice_for_shortcut = Arc::clone(&voice_runtime);
+    let voice_for_boot = Arc::clone(&voice_runtime);
     let voice_for_destroy = Arc::clone(&voice_runtime);
 
     tauri::Builder::default()
@@ -1642,6 +1643,27 @@ pub fn run() {
                 });
 
             start_keyboard_hook(app.handle().clone(), Arc::clone(&voice_for_hook));
+
+            if let Ok(initial_store) = load_assistant_store() {
+                let cfg = initial_store.config;
+                voice_for_boot.configure(
+                    app.handle(),
+                    VoiceListenerConfig {
+                        wake_word: cfg.wake_word,
+                        wake_enabled: cfg.wake_enabled,
+                        audio_input_device_id: cfg.audio_input_device_id,
+                        mic_gain: cfg.mic_gain,
+                        voice_sidecar_url: cfg.voice_sidecar_url,
+                        personal_vocabulary: cfg.personal_vocabulary,
+                        ears_model: cfg.ears_model,
+                        voice_model: cfg.voice_model,
+                        ai_engine_mode: cfg.ai_engine_mode,
+                        groq_base_url: cfg.groq_base_url,
+                        groq_api_key: cfg.groq_api_key,
+                        groq_stt_model: cfg.groq_stt_model,
+                    },
+                );
+            }
 
             Ok(())
         })

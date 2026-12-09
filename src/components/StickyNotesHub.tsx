@@ -1,34 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Check,
+  ExternalLink,
   Eye,
   FolderPlus,
   ImagePlus,
   Layers,
   LayoutGrid,
-  Lock,
   Mail,
   NotebookPen,
   Pin,
   PinOff,
   Plus,
-  RefreshCw,
-  ShieldCheck,
+  Send,
   Trash2,
   X,
 } from "lucide-react";
+import { clampPopupPosition } from "../lib/autoArrange";
 import { getGlassPanelStyle } from "../lib/glassStyle";
 import { extractImagesFromClipboardOrFiles } from "../lib/noteImages";
 import { NOTE_COLOR_ORDER, NOTE_THEMES } from "../lib/noteThemes";
+import { launchTarget } from "../lib/tauri";
 import {
-  authorizeGmailReadOnly,
-  fetchGmailMessages,
-  summarizeGmailQuarantined,
-} from "../lib/tauri";
-import {
-  AssistantConfig,
-  GmailMessageSummary,
   NoteCategory,
   NotesViewMode,
   StickyNote,
@@ -43,9 +38,6 @@ interface StickyNotesHubProps {
   saveStatus: "idle" | "saving" | "saved";
   bgOpacity: number;
   isSelectedForTransparency: boolean;
-  assistantConfig: AssistantConfig;
-  onUpdateAssistantConfig: (patch: Partial<AssistantConfig>) => void;
-  onOpenAiGmailSettings?: () => void;
   onSelectForTransparency: () => void;
   onChangeViewMode: (mode: NotesViewMode) => void;
   onSelectAlwaysOnNote: (id: string) => void;
@@ -68,9 +60,6 @@ export function StickyNotesHub({
   saveStatus,
   bgOpacity,
   isSelectedForTransparency,
-  assistantConfig,
-  onUpdateAssistantConfig,
-  onOpenAiGmailSettings,
   onSelectForTransparency,
   onChangeViewMode,
   onSelectAlwaysOnNote,
@@ -111,12 +100,10 @@ export function StickyNotesHub({
     };
   }, [noteContextMenu]);
 
-  // Quarantined Gmail state
-  const [gmailMsgs, setGmailMsgs] = useState<GmailMessageSummary[]>([]);
-  const [selectedMailId, setSelectedMailId] = useState<string | null>(null);
-  const [gmailSummary, setGmailSummary] = useState<string | null>(null);
-  const [gmailBusy, setGmailBusy] = useState(false);
-  const [gmailError, setGmailError] = useState<string | null>(null);
+  // Quick Gmail Draft Composer state (handled cleanly via browser compose, no local/cloud AI inbox ingestion)
+  const [draftTo, setDraftTo] = useState("");
+  const [draftSubject, setDraftSubject] = useState("");
+  const [draftBody, setDraftBody] = useState("");
 
   const appendImagesToNote = async (
     noteId: string,
@@ -133,61 +120,12 @@ export function StickyNotesHub({
     noteImgInputRef.current?.click();
   };
 
-  const handleConnectGmail = async () => {
-    setGmailBusy(true);
-    setGmailError(null);
-    try {
-      const [access, refresh] = await authorizeGmailReadOnly(
-        assistantConfig.gmailClientId ?? ""
-      );
-      onUpdateAssistantConfig({
-        gmailAccessToken: access,
-        ...(refresh ? { gmailRefreshToken: refresh } : {}),
-      });
-      const list = await fetchGmailMessages(access, 10);
-      setGmailMsgs(list);
-      setSelectedMailId(list[0]?.id ?? null);
-    } catch (err) {
-      setGmailError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setGmailBusy(false);
-    }
-  };
-
-  const handleRefreshGmail = async () => {
-    setGmailBusy(true);
-    setGmailError(null);
-    try {
-      const list = await fetchGmailMessages(
-        assistantConfig.gmailAccessToken ?? "",
-        10
-      );
-      setGmailMsgs(list);
-      if (list.length > 0 && !selectedMailId) {
-        setSelectedMailId(list[0].id);
-      }
-    } catch (err) {
-      setGmailError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setGmailBusy(false);
-    }
-  };
-
-  const handleSummarizeQuarantined = async () => {
-    setGmailBusy(true);
-    setGmailError(null);
-    try {
-      const res = await summarizeGmailQuarantined(
-        assistantConfig,
-        gmailMsgs,
-        `gmail-${Date.now()}`
-      );
-      setGmailSummary(res.summary);
-    } catch (err) {
-      setGmailError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setGmailBusy(false);
-    }
+  const handleOpenGmailCompose = async () => {
+    const params = new URLSearchParams({ view: "cm", fs: "1" });
+    if (draftTo.trim()) params.set("to", draftTo.trim());
+    if (draftSubject.trim()) params.set("su", draftSubject.trim());
+    if (draftBody.trim()) params.set("body", draftBody.trim());
+    await launchTarget(`https://mail.google.com/mail/?${params.toString()}`);
   };
 
   const effectiveCategoryId = useMemo(() => {
@@ -270,7 +208,7 @@ export function StickyNotesHub({
         <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
           {zoneView === "notes" ? <Layers size={17} /> : <Mail size={17} color="#60cdff" />}
           <span style={{ fontSize: 15, fontWeight: 680 }}>
-            {zoneView === "notes" ? "Sticky Notes Hub" : "Mail · Quarantined Read-Only"}
+            {zoneView === "notes" ? "Sticky Notes Hub" : "Gmail Quick Draft"}
           </span>
 
           {/* Side-by-Side Dot Swap Slot: Blue=Mail (visible on Notes), Green=Notes (visible on Mail) */}
@@ -279,8 +217,8 @@ export function StickyNotesHub({
               <button
                 type="button"
                 onClick={() => setZoneView("mail")}
-                title="Switch to Quarantined Mail"
-                aria-label="Switch to Quarantined Mail"
+                title="Switch to Gmail Quick Draft"
+                aria-label="Switch to Gmail Quick Draft"
                 style={{
                   width: 13,
                   height: 13,
@@ -442,50 +380,22 @@ export function StickyNotesHub({
         </div>
         ) : (
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <span
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 4,
-                fontSize: 10.5,
-                color: "#86efac",
-                padding: "4px 9px",
-                borderRadius: 999,
-                background: "rgba(34,197,94,0.16)",
-                border: "1px solid rgba(74,222,128,0.4)",
-              }}
+            <button
+              type="button"
+              onClick={() => void launchTarget("https://mail.google.com/mail/u/0/#inbox")}
+              style={mailHeaderBtn(false)}
             >
-              <Lock size={11} />
-              <span>tools: []</span>
-            </span>
-            {assistantConfig.gmailAccessToken ? (
-              <>
-                <button
-                  onClick={() => void handleRefreshGmail()}
-                  disabled={gmailBusy}
-                  style={mailHeaderBtn(false)}
-                >
-                  <RefreshCw size={11} />
-                  <span>Sync</span>
-                </button>
-                <button
-                  onClick={() => void handleSummarizeQuarantined()}
-                  disabled={gmailBusy || gmailMsgs.length === 0}
-                  style={mailHeaderBtn(true)}
-                >
-                  <ShieldCheck size={11} />
-                  <span>Safe Summary</span>
-                </button>
-              </>
-            ) : (
-              <button
-                onClick={() => void handleConnectGmail()}
-                disabled={gmailBusy}
-                style={mailHeaderBtn(true)}
-              >
-                <span>{gmailBusy ? "Connecting..." : "Connect Read-Only"}</span>
-              </button>
-            )}
+              <ExternalLink size={11} />
+              <span>Open Gmail Tab</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleOpenGmailCompose()}
+              style={mailHeaderBtn(true)}
+            >
+              <Send size={11} />
+              <span>Compose in Gmail</span>
+            </button>
           </div>
         )}
       </div>
@@ -500,190 +410,69 @@ export function StickyNotesHub({
             gap: 10,
           }}
         >
-          {gmailError && (
-            <div
-              style={{
-                borderRadius: 12,
-                padding: "8px 11px",
-                background: "rgba(239,68,68,0.16)",
-                border: "1px solid rgba(248,113,113,0.4)",
-                fontSize: 11.5,
-                color: "#fecaca",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-              }}
-            >
-              <span>{gmailError}</span>
-              {onOpenAiGmailSettings && (
-                <button
-                  type="button"
-                  onClick={onOpenAiGmailSettings}
-                  style={mailHeaderBtn(false)}
-                >
-                  Set Client ID
-                </button>
-              )}
-            </div>
-          )}
-
-          {gmailSummary && (
-            <div
-              className="milk-scroll"
-              style={{
-                maxHeight: 150,
-                overflowY: "auto",
-                borderRadius: 16,
-                padding: 12,
-                background: "rgba(34, 197, 94, 0.14)",
-                border: "1px solid rgba(74, 222, 128, 0.4)",
-                fontSize: 12,
-                lineHeight: 1.48,
-                whiteSpace: "pre-wrap",
-              }}
-            >
-              {gmailSummary}
-            </div>
-          )}
-
           <div
+            style={{
+              borderRadius: 16,
+              padding: "10px 12px",
+              background: "rgba(59, 130, 246, 0.14)",
+              border: "1px solid rgba(96, 165, 250, 0.35)",
+              fontSize: 11.5,
+              color: "#dbeafe",
+              lineHeight: 1.45,
+            }}
+          >
+            Direct Gmail Draft Composer — ask AI Watch to draft an email anytime (e.g. &ldquo;draft an email to alex about Friday demo&rdquo;), or type below and click <strong>Compose in Gmail</strong>. Reading/summarizing inbox stays inside Gmail itself.
+          </div>
+
+          <input
+            type="text"
+            value={draftTo}
+            onChange={(e) => setDraftTo(e.target.value)}
+            placeholder="To (e.g. alex@example.com)"
+            style={{
+              borderRadius: 12,
+              border: "1px solid rgba(255,255,255,0.2)",
+              background: "rgba(0,0,0,0.24)",
+              color: "#ffffff",
+              padding: "8px 11px",
+              fontSize: 12,
+              outline: "none",
+            }}
+          />
+          <input
+            type="text"
+            value={draftSubject}
+            onChange={(e) => setDraftSubject(e.target.value)}
+            placeholder="Subject..."
+            style={{
+              borderRadius: 12,
+              border: "1px solid rgba(255,255,255,0.2)",
+              background: "rgba(0,0,0,0.24)",
+              color: "#ffffff",
+              padding: "8px 11px",
+              fontSize: 12,
+              outline: "none",
+            }}
+          />
+          <textarea
+            className="milk-scroll"
+            value={draftBody}
+            onChange={(e) => setDraftBody(e.target.value)}
+            placeholder="Draft body (or paste/edit before opening Gmail tab)..."
             style={{
               flex: 1,
               minHeight: 0,
-              display: "grid",
-              gridTemplateColumns: gmailMsgs.length > 0 ? "1fr 1.15fr" : "1fr",
-              gap: 10,
+              borderRadius: 14,
+              border: "1px solid rgba(255,255,255,0.2)",
+              background: "rgba(0,0,0,0.24)",
+              color: "#ffffff",
+              padding: "10px 12px",
+              fontSize: 12.5,
+              lineHeight: 1.5,
+              resize: "none",
+              outline: "none",
             }}
-          >
-            <div
-              className="milk-scroll"
-              style={{
-                minHeight: 0,
-                overflowY: "auto",
-                display: "flex",
-                flexDirection: "column",
-                gap: 6,
-              }}
-            >
-              {gmailMsgs.length === 0 ? (
-                <div
-                  style={{
-                    borderRadius: 18,
-                    border: "1px dashed rgba(255,255,255,0.24)",
-                    background: "rgba(255,255,255,0.05)",
-                    padding: 24,
-                    textAlign: "center",
-                    fontSize: 12,
-                    color: "rgba(255,255,255,0.7)",
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "center",
-                    gap: 10,
-                  }}
-                >
-                  <Mail size={26} opacity={0.75} color="#60cdff" />
-                  <div>
-                    {assistantConfig.gmailAccessToken
-                      ? "Click Sync above to load recent read-only emails."
-                      : "Read-Only Gmail Quarantine: configure Google Desktop OAuth Client ID in AI Cockpit -> Resources, then click Connect Read-Only. Local Ollama always summarizes emails with tools: []."}
-                  </div>
-                  {!assistantConfig.gmailClientId && onOpenAiGmailSettings && (
-                    <button
-                      type="button"
-                      onClick={onOpenAiGmailSettings}
-                      style={mailHeaderBtn(false)}
-                    >
-                      Open OAuth Client ID Settings
-                    </button>
-                  )}
-                </div>
-              ) : (
-                gmailMsgs.map((m) => {
-                  const selected = m.id === (selectedMailId ?? gmailMsgs[0]?.id);
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => setSelectedMailId(m.id)}
-                      style={{
-                        textAlign: "left",
-                        borderRadius: 14,
-                        padding: "9px 11px",
-                        background: selected
-                          ? "rgba(59, 130, 246, 0.24)"
-                          : "rgba(255,255,255,0.07)",
-                        border: selected
-                          ? "1px solid rgba(96, 165, 250, 0.6)"
-                          : "1px solid rgba(255,255,255,0.12)",
-                        color: "#ffffff",
-                        cursor: "pointer",
-                      }}
-                    >
-                      <div
-                        style={{
-                          fontSize: 12,
-                          fontWeight: 700,
-                          color: m.unread ? "#93c5fd" : "#ffffff",
-                          marginBottom: 2,
-                        }}
-                      >
-                        {m.subject || "(No subject)"}
-                      </div>
-                      <div
-                        style={{
-                          fontSize: 10.5,
-                          color: "rgba(255,255,255,0.68)",
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                        }}
-                      >
-                        {m.from}
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-
-            {gmailMsgs.length > 0 && (() => {
-              const activeMsg =
-                gmailMsgs.find((m) => m.id === selectedMailId) ?? gmailMsgs[0];
-              if (!activeMsg) return null;
-              return (
-                <div
-                  className="milk-scroll"
-                  style={{
-                    minHeight: 0,
-                    overflowY: "auto",
-                    borderRadius: 16,
-                    padding: 13,
-                    background: "rgba(0,0,0,0.22)",
-                    border: "1px solid rgba(255,255,255,0.14)",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 8,
-                  }}
-                >
-                  <div style={{ fontSize: 13.5, fontWeight: 720 }}>{activeMsg.subject}</div>
-                  <div style={{ fontSize: 11, color: "rgba(255,255,255,0.68)" }}>
-                    From: {activeMsg.from} · {activeMsg.date}
-                  </div>
-                  <div
-                    style={{
-                      fontSize: 12,
-                      lineHeight: 1.52,
-                      color: "rgba(255,255,255,0.88)",
-                      whiteSpace: "pre-wrap",
-                    }}
-                  >
-                    {activeMsg.snippet}
-                  </div>
-                </div>
-              );
-            })()}
-          </div>
+          />
         </div>
       ) : (
         <>
@@ -942,10 +731,11 @@ export function StickyNotesHub({
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
+                    const pos = clampPopupPosition(e.clientX, e.clientY, 188, 210);
                     setNoteContextMenu({
                       noteId: note.id,
-                      x: Math.min(window.innerWidth - 190, e.clientX),
-                      y: Math.min(window.innerHeight - 190, e.clientY),
+                      x: pos.x,
+                      y: pos.y,
                     });
                   }}
                   style={{
@@ -1189,10 +979,11 @@ export function StickyNotesHub({
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
+                    const pos = clampPopupPosition(e.clientX, e.clientY, 188, 210);
                     setNoteContextMenu({
                       noteId: focusedNote.id,
-                      x: Math.min(window.innerWidth - 190, e.clientX),
-                      y: Math.min(window.innerHeight - 190, e.clientY),
+                      x: pos.x,
+                      y: pos.y,
                     });
                   }}
                   style={{
@@ -1454,123 +1245,127 @@ export function StickyNotesHub({
         </>
       )}
 
-      {noteContextMenu && (() => {
-        const ctxNote = notes.find((n) => n.id === noteContextMenu.noteId);
-        if (!ctxNote) return null;
-        return (
+      {noteContextMenu &&
+        (() => {
+          const ctxNote = notes.find((n) => n.id === noteContextMenu.noteId);
+          if (!ctxNote) return null;
+          return createPortal(
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="glossy-panel-dark"
+              style={{
+                position: "fixed",
+                left: noteContextMenu.x,
+                top: noteContextMenu.y,
+                zIndex: 9998,
+                minWidth: 176,
+                borderRadius: 14,
+                padding: 6,
+                display: "flex",
+                flexDirection: "column",
+                gap: 3,
+                background:
+                  "linear-gradient(155deg, rgba(22, 26, 38, 0.96) 0%, rgba(12, 16, 26, 0.95) 100%)",
+                border: "1px solid rgba(255,255,255,0.22)",
+                boxShadow: "0 18px 38px rgba(0,0,0,0.45)",
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  triggerImagePicker(ctxNote.id);
+                  setNoteContextMenu(null);
+                }}
+                style={noteCtxItemStyle}
+              >
+                <ImagePlus size={13} />
+                <span>Insert Image</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateNote(ctxNote.id, { isPinned: !ctxNote.isPinned });
+                  setNoteContextMenu(null);
+                }}
+                style={noteCtxItemStyle}
+              >
+                {ctxNote.isPinned ? <PinOff size={13} /> : <Pin size={13} />}
+                <span>{ctxNote.isPinned ? "Unpin Note" : "Pin Note"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectAlwaysOnNote(ctxNote.id);
+                  onChangeViewMode("always-on");
+                  setNoteContextMenu(null);
+                }}
+                style={noteCtxItemStyle}
+              >
+                <Eye size={13} />
+                <span>Focus Mode</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onTogglePopOut(ctxNote.id);
+                  setNoteContextMenu(null);
+                }}
+                style={noteCtxItemStyle}
+              >
+                <Plus size={13} />
+                <span>{ctxNote.isPoppedOut ? "Dock Back" : "Pop Out"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteNote(ctxNote.id);
+                  setNoteContextMenu(null);
+                }}
+                style={{ ...noteCtxItemStyle, color: "#fca5a5" }}
+              >
+                <Trash2 size={13} />
+                <span>Delete Note</span>
+              </button>
+            </div>,
+            document.body
+          );
+        })()}
+
+      {lightboxImage &&
+        createPortal(
           <div
-            onPointerDown={(e) => e.stopPropagation()}
-            className="glossy-panel-dark"
+            onClick={() => setLightboxImage(null)}
             style={{
               position: "fixed",
-              left: noteContextMenu.x,
-              top: noteContextMenu.y,
-              zIndex: 9998,
-              minWidth: 176,
-              borderRadius: 14,
-              padding: 6,
+              inset: 0,
+              zIndex: 9999,
+              background: "rgba(5, 8, 16, 0.78)",
+              backdropFilter: "blur(10px)",
               display: "flex",
-              flexDirection: "column",
-              gap: 3,
-              background:
-                "linear-gradient(155deg, rgba(22, 26, 38, 0.96) 0%, rgba(12, 16, 26, 0.95) 100%)",
-              border: "1px solid rgba(255,255,255,0.22)",
-              boxShadow: "0 18px 38px rgba(0,0,0,0.45)",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: 28,
+              cursor: "zoom-out",
             }}
           >
-            <button
-              type="button"
-              onClick={() => {
-                triggerImagePicker(ctxNote.id);
-                setNoteContextMenu(null);
+            <img
+              src={lightboxImage}
+              alt="Sticky note attachment preview"
+              style={{
+                maxWidth: "85vw",
+                maxHeight: "82vh",
+                borderRadius: 18,
+                border: "1px solid rgba(255,255,255,0.28)",
+                boxShadow: "0 28px 60px rgba(0,0,0,0.55)",
               }}
-              style={noteCtxItemStyle}
-            >
-              <ImagePlus size={13} />
-              <span>Insert Image</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onUpdateNote(ctxNote.id, { isPinned: !ctxNote.isPinned });
-                setNoteContextMenu(null);
-              }}
-              style={noteCtxItemStyle}
-            >
-              {ctxNote.isPinned ? <PinOff size={13} /> : <Pin size={13} />}
-              <span>{ctxNote.isPinned ? "Unpin Note" : "Pin Note"}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onSelectAlwaysOnNote(ctxNote.id);
-                onChangeViewMode("always-on");
-                setNoteContextMenu(null);
-              }}
-              style={noteCtxItemStyle}
-            >
-              <Eye size={13} />
-              <span>Focus Mode</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onTogglePopOut(ctxNote.id);
-                setNoteContextMenu(null);
-              }}
-              style={noteCtxItemStyle}
-            >
-              <Plus size={13} />
-              <span>{ctxNote.isPoppedOut ? "Dock Back" : "Pop Out"}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onDeleteNote(ctxNote.id);
-                setNoteContextMenu(null);
-              }}
-              style={{ ...noteCtxItemStyle, color: "#fca5a5" }}
-            >
-              <Trash2 size={13} />
-              <span>Delete Note</span>
-            </button>
-          </div>
-        );
-      })()}
-
-      {lightboxImage && (
-        <div
-          onClick={() => setLightboxImage(null)}
-          style={{
-            position: "fixed",
-            inset: 0,
-            zIndex: 9999,
-            background: "rgba(5, 8, 16, 0.78)",
-            backdropFilter: "blur(10px)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: 28,
-            cursor: "zoom-out",
-          }}
-        >
-          <img
-            src={lightboxImage}
-            alt="Sticky note attachment preview"
-            style={{
-              maxWidth: "85vw",
-              maxHeight: "82vh",
-              borderRadius: 18,
-              border: "1px solid rgba(255,255,255,0.28)",
-              boxShadow: "0 28px 60px rgba(0,0,0,0.55)",
-            }}
-          />
-        </div>
-      )}
+            />
+          </div>,
+          document.body
+        )}
     </section>
   );
 }

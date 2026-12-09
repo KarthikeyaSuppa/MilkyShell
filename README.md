@@ -1,4 +1,4 @@
-# MilkyShell (`v3.0.2`)
+# MilkyShell (`v3.1.0`)
 
 A lightweight, native-speed Windows 11 desktop shell overlay, smart workspace, and **hybrid local-first Desktop AI assistant** built with **Tauri v2**, **Rust (Win32 / WinRT / WASAPI / SQLite WAL+FTS5)**, **React 19**, **TypeScript**, and **Framer Motion**.
 
@@ -81,14 +81,14 @@ Another Windows PC **does not need Node.js, Rust, Python, or Visual Studio** onc
   *(On Windows 10, Tauri's NSIS/MSI installer automatically ensures WebView2 Runtime is installed.)*
 
 ### Option A: Download Prebuilt Installer / Auto-Update (Recommended)
-1. Download the latest `MilkyShell_3.0.2_x64-setup.exe` or `MilkyShell_3.0.2_x64_en-US.msi` from [GitHub Releases](https://github.com/KarthikeyaSuppa/MilkyShell/releases).
+1. Download the latest `MilkyShell_3.1.0_x64-setup.exe` or `MilkyShell_3.1.0_x64_en-US.msi` from [GitHub Releases](https://github.com/KarthikeyaSuppa/MilkyShell/releases).
 2. Or build installers locally with:
 ```powershell
 npm run tauri build
 ```
 Tauri outputs native Windows packages under `src-tauri/target/release/bundle/`:
-- **NSIS Setup Installer**: `src-tauri/target/release/bundle/nsis/MilkyShell_3.0.2_x64-setup.exe`
-- **Windows MSI Installer**: `src-tauri/target/release/bundle/msi/MilkyShell_3.0.2_x64_en-US.msi`
+- **NSIS Setup Installer**: `src-tauri/target/release/bundle/nsis/MilkyShell_3.1.0_x64-setup.exe`
+- **Windows MSI Installer**: `src-tauri/target/release/bundle/msi/MilkyShell_3.1.0_x64_en-US.msi`
 - **Direct Executable**: `src-tauri/target/release/milkyshell.exe`
 
 Once installed, open **Start Menu → Settings (`⚙`)** or **MilkyWatch Cockpit → Resources** anytime to **Check Updates** and install new GitHub Releases in one click.
@@ -252,6 +252,12 @@ MilkyShell/
 ---
 
 ## Feature & Fix Changelog
+
+### `v3.1.0` — Online Groq Tool Pipeline, Two-Stage `"wake up <word> ... dot"` Voice, Portal Notes Menu & Visual Settings
+- [x] **Online Groq Cloud Tool Pipeline & Automatic Local Fallback (`assistant.rs`, `voice.rs`)** — Added strict TLS HTTPS `run_groq_chat_turn` + `run_hybrid_chat_turn` powering Sticky Notes, Calendar Reminders, Shutdown/Sleep Timers (`schedule_power_countdown` / `abort_power_countdown`), Brightness, Audio, Apps, and Gmail Draft Composer (`compose_email_draft`), plus Groq Whisper (`whisper-large-v3-turbo`) STT and live fallback error telemetry saved to Settings.
+- [x] **Two-Stage `"Wake up <any word>"` + `"dot"` End Cue (`voice.rs`)** — First wake phrase activates all Online/Offline models; subsequent spoken requests accumulate hands-free and submit automatically on `"dot"` without clicking Send.
+- [x] **Sticky Notes Right-Click Portal Alignment & Gmail Quick Draft (`StickyNotesHub.tsx`, `FloatingStickyNote.tsx`)** — Portaled right-click context menus to `document.body` with edge-flip bounds (`clampPopupPosition`) and streamlined Blue Dot Mail into a clean Gmail Draft Composer without inbox OAuth/AI overhead.
+- [x] **Visual Sub-Tabbed Settings UI (`AssistantExpandedModal.tsx`, `AssistantWatchWidget.tsx`)** — Split settings cleanly into `Online & Groq`, `Voice & Dot`, `DOG Coder`, and `Local & Updates`, added side-by-side Online/Offline Start AI cards, plain-English option descriptions, and Cloud Transition Diagnostics.
 
 ### `v3.0.2` — Windows HTTPS Inner-Error Diagnostics, Cloud → Ollama Fallback & Offline RAG Starter
 - [x] **Windows HTTPS TLS 1.2/1.3 & Real Root-Cause Unwrapping (`assistant.rs`)** — Forced `Tls12`/`Tls13` and UTF-8 stdio encoding inside `run_windows_https_json`, added `User-Agent` header, and unwrapped `.NET Exception.InnerException` chains so DNS/offline/TLS errors explain why a request failed instead of showing `Exception calling "GetResult"`.

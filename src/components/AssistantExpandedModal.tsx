@@ -4,9 +4,12 @@ import {
   AlertTriangle,
   BookOpen,
   CheckCircle2,
+  Cloud,
   Cpu,
   Download,
   FileDown,
+  HardDrive,
+  HelpCircle,
   Keyboard,
   Layers,
   Mic,
@@ -19,7 +22,9 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Wand2,
   X,
+  Zap,
 } from "lucide-react";
 import {
   DEFAULT_ASSISTANT_CONFIG,
@@ -36,6 +41,7 @@ import {
   AssistantRuntimeStatus,
   AudioInputDeviceInfo,
   ChatMessageEntry,
+  CloudFallbackEvent,
   ConnectionTestResult,
   DetectedHardwareProfile,
   ToolCallAuditEntry,
@@ -209,71 +215,72 @@ function isNonCodingUtilityModel(modelId: string): boolean {
 
 const DESKTOP_TOOL_GUIDE = [
   {
-    widget: "AI Watch & Hands-Free Voice",
-    summary: "Voice wake-up ('Wake up Milky' / 'Wake up Daddy'), push-to-talk hotkey, CPU int8 Whisper STT, spoken TTS replies & time/vitals lookup.",
+    widget: "AI Watch, Online Groq & 2-Stage Voice",
+    summary:
+      "Use Offline Local Ollama or Online Groq Pipeline (whisper-large-v3-turbo STT + openai/gpt-oss-120b tools). Stage 1 wake warms all models; Stage 2 ends with 'dot' to auto-send without clicking.",
     tools: ["get_time_and_date", "get_system_vitals", "set_assistant_mode", "/time", "/vitals"],
     tips: [
-      "Say 'Wake up Milky' or 'Wake up Daddy' to auto-start Ollama and issue commands hands-free.",
-      "Press your Push-to-Talk hotkey (e.g. Ctrl+Win) to speak any command directly without the wake prefix.",
-      "Add custom names/acronyms in Personal Vocabulary so Whisper never mangles spelling.",
+      "Stage 1: Say 'Wake up <any word>' (e.g. 'Wake up Milky' or 'Wake up Jarvis') to turn on the AI models & mic session.",
+      "Stage 2: Speak your request and finish by saying 'dot' — your prompt submits automatically without pressing Send.",
     ],
-    examplePrompt: "What is today's date, time, and GPU VRAM usage?",
+    examplePrompt: "Wake up Jarvis set brightness to 70 and volume to 50 dot",
   },
   {
-    widget: "Sticky Notes Hub & Calendar Reminders",
-    summary: "Create, edit, search (FTS5), pin, pop-out floating cards, attach/paste/drop images into notes, manage reminders, and click the Blue dot to swap to Quarantined Mail.",
-    tools: ["create_note", "update_note", "delete_note", "list_sticky_notes", "search_notes", "create_reminder", "list_reminders", "delete_reminder"],
-    tips: [
-      "Paste screenshots with Ctrl+V inside any note, drop image files, or click the Image icon to attach.",
-      "Click the Blue dot beside 'Sticky Notes Hub' to open Quarantined Gmail; click the Green dot to return.",
+    widget: "Sticky Notes Hub, Quick Mail Draft & Calendar",
+    summary:
+      "Create/edit/pin/search notes, attach or paste screenshots (right-click note for Image/Pin/Pop-out/Delete), manage Calendar reminders, or draft emails directly into Gmail Compose.",
+    tools: [
+      "create_sticky_note",
+      "update_sticky_note",
+      "delete_sticky_note",
+      "add_calendar_reminder",
+      "update_calendar_reminder",
+      "compose_email_draft",
     ],
-    examplePrompt: "/note Build Review | Check voice wake word and Groq playground",
+    tips: [
+      "Right-click any note inside Hub or popped-out floating card to Insert Image, Pin, Pop Out, or Delete.",
+      "Blue dot beside 'Sticky Notes Hub' swaps to Quick Gmail Draft Composer; Green dot swaps back to Notes.",
+    ],
+    examplePrompt: "Draft an email to Alex about tomorrow 3pm project sync",
   },
   {
-    widget: "Bottom Dock, Start Menu & Win+X",
-    summary: "Launch or pin Windows apps to the bottom dock, manage windows, view Copy/Move/Extract/Download progress, and open the right-click Win+X Power User Menu.",
-    tools: ["open_app", "pin_app_to_bottom_dock", "unpin_app_from_bottom_dock", "list_installed_apps"],
-    tips: [
-      "Right-click the Start button for the full Win+X menu (Device Manager, Terminal, Task Manager, Settings, Disk Mgmt, Run, Sleep/Restart).",
-      "Top-right Eye icon right after the clock hides or restores the native Windows taskbar cleanly.",
+    widget: "Shutdown / Sleep Timers, Brightness, Audio & Win+X",
+    summary:
+      "Schedule or cancel Windows shutdown/sleep timers (shutdown -s -t / shutdown -a), adjust brightness and volume, toggle Wi-Fi/Bluetooth, pin Dock apps, and tile windows.",
+    tools: [
+      "schedule_power_countdown",
+      "abort_power_countdown",
+      "set_brightness",
+      "set_volume",
+      "open_app",
+      "pin_app_to_bottom_dock",
+      "tile_windows",
     ],
-    examplePrompt: "Pin calculator and notepad to the bottom dock",
-  },
-  {
-    widget: "Window Management & Desktop Layouts",
-    summary: "List, focus, minimize, close, and auto-tile open OS windows cleanly, or relocate/hide MilkyShell desktop widgets via SQLite layout.",
-    tools: ["list_open_windows", "focus_window", "tile_windows", "minimize_window", "close_window", "show_desktop", "move_widget", "switch_layout"],
     tips: [
-      "Tile modes: 'grid', 'side-by-side', and 'focus'. Moving widgets updates layout.json without modifying code.",
+      "Top-middle Power button also opens the interactive Countdown Timer modal for instant Shutdown / Force / Sleep scheduling.",
+      "Right-click Start for the full Win+X menu, and use the Top-Right Eye icon beside Clock to hide/restore Windows Taskbar.",
     ],
-    examplePrompt: "/tile grid",
-  },
-  {
-    widget: "Quick Settings, Wi-Fi, Bluetooth & Notifications",
-    summary: "Adjust volume, mute, monitor brightness, scan/connect Wi-Fi profiles, view paired Bluetooth devices, toggle Night Light/Hotspot/Energy Saver/Airplane/Captions, and read Windows toasts.",
-    tools: ["set_volume", "toggle_mute", "set_brightness", "toggle_wifi", "toggle_bluetooth", "list_windows_notifications"],
-    tips: [
-      "Click '>' next to Wi-Fi or Bluetooth in the bottom dock Quick Settings to switch networks or devices inline.",
-    ],
-    examplePrompt: "Set system volume to 45 and list my Windows notifications",
+    examplePrompt: "Schedule shutdown in 60 minutes",
   },
   {
     widget: "DOG (Sandboxed Vibe-Code Deck) & Space Dock",
-    summary: "Generate isolated <iframe sandbox='allow-scripts'> micro-apps (1x Square left/pair or 2x Full Horizontal Rectangle), save data via One-Way Data Diode SQLite storage, and launch web workspace groups.",
+    summary:
+      "Generate isolated <iframe sandbox='allow-scripts'> micro-apps (1x Square left/pair or 2x Wide Rectangle) guided by Nothing-OS RAG templates, Data Diode SQLite storage, and Space Dock workspaces.",
     tools: ["widget_storage_read", "widget_storage_write", "launch_space_dock", "/space"],
     tips: [
-      "Swipe 4 ways inside DOG: vertical wheel/trackpad scrolls Top/Bottom; horizontal swipe or PgUp/PgDn flips Left/Right pages.",
-      "Every generated card stays offline (connect-src 'none') unless toggled ON, with 3-version Rollback Vault & Kill/Reset button.",
+      "Swipe 4 ways inside DOG (trackpad top/bottom or PgUp/PgDn left/right). Use the Wand button on any card to Refine with AI.",
+      "If offline with no AI running, click 'Use Offline Starter' inside Vibe-Code to install verified Bottle / Timer / Counter widgets.",
     ],
     examplePrompt: "/space Dev & Research",
   },
   {
-    widget: "Quarantined Gmail & Safe File / Temp Tools",
-    summary: "Read-only Gmail inspection (tools: [] forced in Rust during summarization), append-only file search/creation inside allowlisted folders, and silent 24h %TEMP% cleanup.",
-    tools: ["summarize_gmail_inbox", "safe_search_files", "safe_create_files", "clean_old_temp_files", "/gmail", "/clean"],
+    widget: "Safety Gate, File Vault & Panic Recovery",
+    summary:
+      "3-Tier Rust Gate: Green tools auto-run, Yellow tools (timers, delete note/event, compose email) pause for Yes/No confirmation, and Red tier blocks shells & .ssh/.env paths forever.",
+    tools: ["safe_search_files", "safe_create_files", "clean_old_temp_files", "/clean"],
     tips: [
-      "Global Panic Hotkey Ctrl+Alt+Shift+Esc immediately unloads GPU VRAM, restores display gamma, restores the native taskbar, and launches explorer.exe.",
-      "Red safety tier permanently blocks PowerShell/CMD execution, .ssh, .env, cookies, and C:\\Windows system paths.",
+      "Global Panic Hotkey Ctrl+Alt+Shift+Esc unloads VRAM, restores gamma & native taskbar, and launches explorer.exe.",
+      "Remote cloud endpoints strictly enforce https:// TLS (rejecting http:// MITM downgrades) and scrub secrets before sending.",
     ],
     examplePrompt: "/clean",
   },
@@ -341,6 +348,8 @@ interface AssistantExpandedModalProps {
   pullProgressLabel: string | null;
   audioDevices: AudioInputDeviceInfo[];
   voiceTelemetry: VoiceTelemetryEvent;
+  cloudTransitionNotice?: CloudFallbackEvent | null;
+  aiOnlineReady?: boolean;
   appVersion: string;
   updateInfo: UpdateCheckResult | null;
   updateStatusMsg: string | null;
@@ -348,6 +357,7 @@ interface AssistantExpandedModalProps {
   onSendPrompt?: (prompt: string) => Promise<void>;
   onUpdateConfig: (patch: Partial<AssistantConfig>) => void;
   onSetMode: (mode: AssistantMode) => Promise<void>;
+  onStartAllAiModels?: (mode?: "online" | "offline") => Promise<void>;
   onRefreshStatus: () => Promise<void>;
   onRefreshAudioDevices: () => Promise<void>;
   onCheckUpdates: () => Promise<void>;
@@ -368,6 +378,8 @@ export function AssistantExpandedModal({
   pullProgressLabel,
   audioDevices,
   voiceTelemetry,
+  cloudTransitionNotice,
+  aiOnlineReady,
   appVersion,
   updateInfo,
   updateStatusMsg,
@@ -375,6 +387,7 @@ export function AssistantExpandedModal({
   onSendPrompt,
   onUpdateConfig,
   onSetMode,
+  onStartAllAiModels,
   onRefreshStatus,
   onRefreshAudioDevices,
   onCheckUpdates,
@@ -388,6 +401,9 @@ export function AssistantExpandedModal({
   const [tab, setTab] = useState<"chat" | "guide" | "resources" | "safety" | "phases">(
     initialTab
   );
+  const [settingsSection, setSettingsSection] = useState<
+    "engine" | "voice" | "coder" | "system"
+  >("engine");
   const [newAllowApp, setNewAllowApp] = useState("");
   const [newAllowDir, setNewAllowDir] = useState("");
   const [newVocabWord, setNewVocabWord] = useState("");
@@ -927,1240 +943,1180 @@ export function AssistantExpandedModal({
 
           {tab === "resources" && (
             <>
-              <div style={cardBoxStyle}>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 10,
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: 13, fontWeight: 700 }}>
-                      Resource Mode &amp; VRAM Budget (4 GB Ceiling)
-                    </div>
-                    <div style={{ fontSize: 11.5, opacity: 0.72 }}>
-                      Active loads GPU 2B (~2.5 GB VRAM) · Gaming unloads GPU to
-                      0 GB and uses 0.8B on CPU · Idle unloads everything.
-                    </div>
-                  </div>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    {(["idle", "active", "gaming"] as const).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => void onSetMode(m)}
-                        style={pillBtn(config.mode === m)}
-                      >
-                        {m.toUpperCase()}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* Phase 3: Hardware Auto-Detect + Combined Presets + 4-Slot Architecture */}
-              <div style={cardBoxStyle}>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    flexWrap: "wrap",
-                    marginBottom: 8,
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: 13, fontWeight: 700 }}>
-                      Hardware Auto-Detect, Presets &amp; 4-Slot Models
-                    </div>
-                    <div style={{ fontSize: 11, opacity: 0.72 }}>
-                      {detectedHw
-                        ? `${detectedHw.cpuBrand} (${detectedHw.physicalCores}C/${detectedHw.logicalCores}T) · ${(detectedHw.ramTotalMb / 1024).toFixed(1)} GB RAM · ${detectedHw.gpuName} (${detectedHw.vramTotalMb} MB via ${detectedHw.detectionBackend}) -> ${detectedHw.recommendedSummary}`
-                        : "Detects CPU cores, system RAM, and GPU VRAM via NVML/DXGI to pick a safe preset."}
-                    </div>
-                  </div>
-                  <div style={{ display: "flex", gap: 6 }}>
+              {/* Clean Visual Settings Sub-Navigation */}
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(4, 1fr)",
+                  gap: 8,
+                }}
+              >
+                {(
+                  [
+                    {
+                      id: "engine",
+                      title: "Online & Groq",
+                      sub: config.aiEngineMode === "online" ? "Cloud Active" : "Local Active",
+                      icon: <Cloud size={15} color="#7dd3fc" />,
+                    },
+                    {
+                      id: "voice",
+                      title: "Voice & Dot",
+                      sub: config.wakeEnabled ? "Wake Ready" : "Wake Paused",
+                      icon: <Mic size={15} color="#86efac" />,
+                    },
+                    {
+                      id: "coder",
+                      title: "DOG Coder",
+                      sub: (config.coderProvider || "groq").toUpperCase(),
+                      icon: <Wand2 size={15} color="#c4b5fd" />,
+                    },
+                    {
+                      id: "system",
+                      title: "Local & Updates",
+                      sub: `v${appVersion}`,
+                      icon: <Cpu size={15} color="#fcd34d" />,
+                    },
+                  ] as const
+                ).map((sec) => {
+                  const active = settingsSection === sec.id;
+                  return (
                     <button
+                      key={sec.id}
                       type="button"
-                      disabled={detectBusy}
-                      onClick={() => void handleAutoDetectHardware(true)}
-                      style={pillBtn(Boolean(detectedHw))}
-                    >
-                      <Cpu size={11} />
-                      <span>{detectBusy ? "Detecting..." : "1-Click Auto-Detect"}</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
-                  {(Object.keys(MODEL_PRESETS) as ModelPresetKey[]).map((key) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => applyPreset(key)}
-                      style={pillBtn((config.modelPreset || "balanced-4gb") === key)}
-                    >
-                      {MODEL_PRESETS[key].label}
-                    </button>
-                  ))}
-                </div>
-
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "1fr 1fr",
-                    gap: 8,
-                    marginBottom: 10,
-                  }}
-                >
-                  <label style={fieldLabel}>
-                    <span>Slot 1 · Ears (CPU STT)</span>
-                    <select
-                      value={config.earsModel || "base.en-int8"}
-                      onChange={(e) => onUpdateConfig({ earsModel: e.target.value })}
-                      style={inputStyle}
-                    >
-                      {EARS_OPTIONS.map((opt) => (
-                        <option key={opt} value={opt} style={{ background: "#141826" }}>
-                          faster-whisper {opt}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label style={fieldLabel}>
-                    <span>Slot 2 · Brain (Tool LLM)</span>
-                    <input
-                      type="text"
-                      value={config.activeModel}
-                      onChange={(e) => onUpdateConfig({ activeModel: e.target.value })}
-                      style={inputStyle}
-                    />
-                  </label>
-
-                  <label style={fieldLabel}>
-                    <span>Slot 3 · Voice (CPU TTS)</span>
-                    <select
-                      value={config.voiceModel || "windows-sapi"}
-                      onChange={(e) => onUpdateConfig({ voiceModel: e.target.value })}
-                      style={inputStyle}
-                    >
-                      {VOICE_OPTIONS.map((opt) => (
-                        <option key={opt} value={opt} style={{ background: "#141826" }}>
-                          {opt}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label style={fieldLabel}>
-                    <span>Slot 4 · Widget Coder Model</span>
-                    <input
-                      type="text"
-                      list="groq-coder-models"
-                      value={(config.widgetCoderModel || "openai/gpt-oss-120b").replace(/^groq\//i, "")}
-                      onChange={(e) => onUpdateConfig({ widgetCoderModel: e.target.value })}
-                      placeholder="gemini-2.5-flash / openai/gpt-oss-120b"
-                      style={inputStyle}
-                    />
-                    <datalist id="groq-coder-models">
-                      {Array.from(
-                        new Set([
-                          ...(coderTest?.models ?? []),
-                          ...(groqTest?.models ?? []).filter((m) => !isNonCodingUtilityModel(m)),
-                          ...WIDGET_CODER_OPTIONS,
-                        ])
-                      ).map((opt) => (
-                        <option key={opt} value={opt} />
-                      ))}
-                    </datalist>
-                  </label>
-                </div>
-
-                {/* Larkyn-Style Sampling & Live Connection Test */}
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "1fr 1fr 1fr auto",
-                    gap: 8,
-                    alignItems: "end",
-                  }}
-                >
-                  <label style={fieldLabel}>
-                    <span>Temperature ({(config.temperature ?? 0.2).toFixed(2)})</span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1.2}
-                      step={0.05}
-                      value={config.temperature ?? 0.2}
-                      onChange={(e) =>
-                        onUpdateConfig({ temperature: Number(e.target.value) })
-                      }
-                    />
-                  </label>
-                  <label style={fieldLabel}>
-                    <span>Top-P ({(config.topP ?? 0.9).toFixed(2)})</span>
-                    <input
-                      type="range"
-                      min={0.1}
-                      max={1}
-                      step={0.05}
-                      value={config.topP ?? 0.9}
-                      onChange={(e) => onUpdateConfig({ topP: Number(e.target.value) })}
-                    />
-                  </label>
-                  <label style={fieldLabel}>
-                    <span>Max Tokens (4096+ min for DOG HTML)</span>
-                    <input
-                      type="number"
-                      min={128}
-                      max={16384}
-                      step={256}
-                      value={config.maxTokens ?? 4096}
-                      onChange={(e) =>
-                        onUpdateConfig({ maxTokens: Math.max(256, Number(e.target.value) || 4096) })
-                      }
-                      style={inputStyle}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    disabled={testingProvider === "ollama"}
-                    onClick={() => void handleTestProvider("ollama")}
-                    style={pillBtn(Boolean(ollamaTest?.ok))}
-                  >
-                    <RefreshCw size={11} />
-                    <span>{testingProvider === "ollama" ? "Testing..." : "Test Ollama"}</span>
-                  </button>
-                </div>
-                {ollamaTest && (
-                  <div
-                    style={{
-                      marginTop: 7,
-                      fontSize: 11,
-                      color: ollamaTest.ok ? "#86efac" : "#fca5a5",
-                    }}
-                  >
-                    {ollamaTest.message}
-                    {ollamaTest.models.length > 0
-                      ? ` (${ollamaTest.models.slice(0, 5).join(", ")})`
-                      : ""}
-                  </div>
-                )}
-              </div>
-
-              {/* Dedicated Free-Tier Coding Provider (Gemini / OpenRouter / Cerebras / Mistral) — Keeps Groq Intact Separately */}
-              <div style={cardBoxStyle}>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    marginBottom: 8,
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: 13, fontWeight: 700 }}>
-                      Dedicated DOG Coding Provider (Gemini · OpenRouter · Cerebras · Mistral · Groq · Ollama)
-                    </div>
-                    <div style={{ fontSize: 11, opacity: 0.72 }}>
-                      Choose a dedicated free coding API for DOG HTML generation while keeping Groq below completely separate for audio/future workflows.
-                    </div>
-                  </div>
-                  {(config.coderProvider || "groq") !== "local-ollama" && (
-                    <button
-                      type="button"
-                      disabled={testingProvider === "coder"}
-                      onClick={() => void handleTestProvider("coder")}
-                      style={pillBtn(Boolean(coderTest?.ok))}
-                    >
-                      <span>{testingProvider === "coder" ? "Testing..." : "Test Coder API"}</span>
-                    </button>
-                  )}
-                </div>
-
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
-                  {(Object.keys(CODER_PROVIDER_PRESETS) as Exclude<CoderProviderId, "custom">[]).map((pid) => {
-                    const p = CODER_PROVIDER_PRESETS[pid];
-                    const active = (config.coderProvider || "groq") === pid;
-                    return (
-                      <button
-                        key={pid}
-                        type="button"
-                        onClick={() =>
-                          onUpdateConfig({
-                            coderProvider: pid,
-                            coderBaseUrl: pid === "groq" ? config.coderBaseUrl : p.baseUrl,
-                            widgetCoderModel: p.defaultModel,
-                          })
-                        }
-                        style={pillBtn(active)}
-                      >
-                        {p.short}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {((config.coderProvider || "groq") in CODER_PROVIDER_PRESETS) && (
-                  <div style={{ fontSize: 11, opacity: 0.76, marginBottom: 8 }}>
-                    {CODER_PROVIDER_PRESETS[(config.coderProvider || "groq") as Exclude<CoderProviderId, "custom">].hint}
-                  </div>
-                )}
-
-                {(config.coderProvider || "groq") !== "groq" &&
-                  (config.coderProvider || "groq") !== "local-ollama" && (
-                    <div
+                      onClick={() => setSettingsSection(sec.id)}
                       style={{
-                        display: "grid",
-                        gridTemplateColumns: "1fr 1fr",
-                        gap: 8,
-                        marginBottom: 8,
+                        borderRadius: 14,
+                        padding: "10px 12px",
+                        border: active
+                          ? "1px solid rgba(125, 211, 252, 0.72)"
+                          : "1px solid rgba(255,255,255,0.14)",
+                        background: active
+                          ? "linear-gradient(145deg, rgba(59, 130, 246, 0.25), rgba(30, 41, 59, 0.55))"
+                          : "rgba(255,255,255,0.05)",
+                        color: "#ffffff",
+                        cursor: "pointer",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 9,
+                        textAlign: "left",
                       }}
                     >
+                      <div
+                        style={{
+                          width: 30,
+                          height: 30,
+                          borderRadius: 9,
+                          background: "rgba(0,0,0,0.32)",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          flexShrink: 0,
+                        }}
+                      >
+                        {sec.icon}
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 12, fontWeight: 720, whiteSpace: "nowrap" }}>
+                          {sec.title}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 10,
+                            opacity: 0.72,
+                            fontFamily: "var(--font-mono)",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {sec.sub}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {settingsSection === "engine" && (
+                <>
+                  {/* Dual Mode Visual Switch Cards + Unified Start */}
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "1fr 1fr",
+                      gap: 10,
+                    }}
+                  >
+                    <div
+                      style={{
+                        ...cardBoxStyle,
+                        border:
+                          config.aiEngineMode === "online"
+                            ? "1.5px solid rgba(56, 189, 248, 0.85)"
+                            : "1px solid rgba(255,255,255,0.14)",
+                        background:
+                          config.aiEngineMode === "online"
+                            ? "rgba(14, 165, 233, 0.16)"
+                            : "rgba(255,255,255,0.04)",
+                        display: "flex",
+                        flexDirection: "column",
+                        justifyContent: "space-between",
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <div style={iconBadge("#0284c7")}>
+                            <Cloud size={16} color="#ffffff" />
+                          </div>
+                          <div>
+                            <div style={{ fontSize: 13.5, fontWeight: 750 }}>Online Mode (Groq Cloud)</div>
+                            <div style={{ fontSize: 11, opacity: 0.78 }}>
+                              Fastest voice + accurate tool execution
+                            </div>
+                          </div>
+                        </div>
+                        <span style={statusDotBadge(config.aiEngineMode === "online" && Boolean(aiOnlineReady), config.aiEngineMode === "online" ? "SELECTED" : "OFF")}>
+                          {config.aiEngineMode === "online" ? (aiOnlineReady ? "READY" : "SELECTED") : "STANDBY"}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 11, lineHeight: 1.45, color: "rgba(255,255,255,0.78)" }}>
+                        <strong>What it does:</strong> Sends spoken utterances to <code>whisper-large-v3-turbo</code> and runs Notes, Calendar, Timers, Brightness, Audio &amp; Email Drafts via <code>{config.groqChatModel || "openai/gpt-oss-120b"}</code> over TLS HTTPS.
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void (onStartAllAiModels
+                            ? onStartAllAiModels("online")
+                            : onUpdateConfig({ aiEngineMode: "online" }))
+                        }
+                        style={{
+                          ...pillBtn(config.aiEngineMode === "online"),
+                          justifyContent: "center",
+                          padding: "8px 12px",
+                          background: "rgba(14, 165, 233, 0.35)",
+                        }}
+                      >
+                        <Zap size={13} />
+                        <span>Use Online &amp; Start Groq Models</span>
+                      </button>
+                    </div>
+
+                    <div
+                      style={{
+                        ...cardBoxStyle,
+                        border:
+                          config.aiEngineMode !== "online"
+                            ? "1.5px solid rgba(74, 222, 128, 0.85)"
+                            : "1px solid rgba(255,255,255,0.14)",
+                        background:
+                          config.aiEngineMode !== "online"
+                            ? "rgba(22, 163, 74, 0.16)"
+                            : "rgba(255,255,255,0.04)",
+                        display: "flex",
+                        flexDirection: "column",
+                        justifyContent: "space-between",
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <div style={iconBadge("#15803d")}>
+                            <HardDrive size={16} color="#ffffff" />
+                          </div>
+                          <div>
+                            <div style={{ fontSize: 13.5, fontWeight: 750 }}>Offline Mode (Local Ollama)</div>
+                            <div style={{ fontSize: 11, opacity: 0.78 }}>
+                              100% private &amp; offline automatic fallback
+                            </div>
+                          </div>
+                        </div>
+                        <span style={statusDotBadge(Boolean(runtimeStatus?.ollamaRunning), runtimeStatus?.ollamaRunning ? "RUNNING" : "OFFLINE")}>
+                          {runtimeStatus?.ollamaRunning ? "RUNNING" : "SLEEPING"}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 11, lineHeight: 1.45, color: "rgba(255,255,255,0.78)" }}>
+                        <strong>What it does:</strong> Keeps voice and LLM strictly on your laptop (<code>{config.activeModel}</code> + local Whisper/SAPI). Also acts as automatic fallback if Online mode loses internet.
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void (onStartAllAiModels
+                            ? onStartAllAiModels("offline")
+                            : onStartOllama())
+                        }
+                        style={{
+                          ...pillBtn(config.aiEngineMode !== "online"),
+                          justifyContent: "center",
+                          padding: "8px 12px",
+                          background: "rgba(34, 197, 94, 0.32)",
+                        }}
+                      >
+                        <Power size={13} />
+                        <span>Use Offline &amp; Start Ollama</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Cloud Fallback Transition & Diagnostics Box */}
+                  {(cloudTransitionNotice || config.lastCloudTransitionReason) && (
+                    <div
+                      style={{
+                        ...cardBoxStyle,
+                        background: "rgba(245, 158, 11, 0.12)",
+                        border: "1px solid rgba(251, 191, 36, 0.45)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12.5, fontWeight: 720, color: "#fde68a" }}>
+                          <AlertTriangle size={14} />
+                          <span>Cloud Fallback Diagnostics (Exact Reason Why Online Mode Switched to Local)</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onUpdateConfig({ lastCloudTransitionReason: "", lastCloudTransitionAt: 0 })}
+                          style={pillBtn(false)}
+                        >
+                          Clear Log
+                        </button>
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 11,
+                          fontFamily: "var(--font-mono)",
+                          padding: "7px 9px",
+                          borderRadius: 9,
+                          background: "rgba(0,0,0,0.34)",
+                          color: "#fef3c7",
+                          whiteSpace: "pre-wrap",
+                          wordBreak: "break-word",
+                        }}
+                      >
+                        {config.lastCloudTransitionReason || cloudTransitionNotice?.reason}
+                        {(config.lastCloudTransitionAt || cloudTransitionNotice?.timestampMs)
+                          ? `\nRecorded: ${new Date(config.lastCloudTransitionAt || cloudTransitionNotice?.timestampMs || Date.now()).toLocaleString()}`
+                          : ""}
+                      </div>
+                      <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.75)" }}>
+                        Fix checklist: verify Wi-Fi/DNS reachability, confirm your <code>gsk_...</code> API key &amp; HTTPS Base URL below, or keep Offline mode until updated.
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Visual Groq Cloud Pipeline Config & Playground */}
+                  <div style={cardBoxStyle}>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        marginBottom: 10,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        <ShieldCheck size={16} color="#86efac" />
+                        <div>
+                          <div style={{ fontSize: 13, fontWeight: 700 }}>
+                            Groq 2-Model Online Pipeline (Voice STT &rarr; Desktop Tool LLM)
+                          </div>
+                          <div style={{ fontSize: 11, opacity: 0.74 }}>
+                            Protected against MITM via strict TLS 1.2/1.3 HTTPS verification + in-memory token piping + secret redaction.
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={testingProvider === "groq"}
+                        onClick={() => void handleTestProvider("groq")}
+                        style={pillBtn(Boolean(groqTest?.ok))}
+                      >
+                        <RefreshCw size={11} />
+                        <span>{testingProvider === "groq" ? "Testing..." : "Verify Groq & Load Models"}</span>
+                      </button>
+                    </div>
+
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 10 }}>
                       <label style={fieldLabel}>
-                        <span>Coder API Key (Saved Locally)</span>
+                        <SettingLabel title="Groq API Key (gsk_...)" hint="Stored locally in %LOCALAPPDATA%; never pushed to GitHub." />
                         <div style={{ display: "flex", gap: 6 }}>
                           <input
-                            type={showCoderKey ? "text" : "password"}
-                            value={config.coderApiKey || ""}
-                            onChange={(e) => onUpdateConfig({ coderApiKey: e.target.value })}
-                            placeholder="AIza... / sk-or-... / csk-..."
+                            type={showGroqKey ? "text" : "password"}
+                            value={config.groqApiKey || ""}
+                            onChange={(e) => onUpdateConfig({ groqApiKey: e.target.value })}
+                            placeholder="gsk_..."
                             style={{ ...inputStyle, flex: 1 }}
                           />
                           <button
                             type="button"
-                            onClick={() => setShowCoderKey((v) => !v)}
+                            onClick={() => setShowGroqKey((v) => !v)}
                             style={pillBtn(false)}
                           >
-                            {showCoderKey ? "Hide" : "Show"}
+                            {showGroqKey ? "Hide" : "Show"}
                           </button>
                         </div>
                       </label>
 
                       <label style={fieldLabel}>
-                        <span>Coder OpenAI-Compatible Base URL</span>
+                        <SettingLabel title="Groq Base URL (Strict HTTPS)" hint="Must start with https:// so plain http:// MITM downgrades are blocked." />
                         <input
                           type="text"
-                          value={config.coderBaseUrl || ""}
-                          onChange={(e) => onUpdateConfig({ coderBaseUrl: e.target.value })}
-                          placeholder="https://generativelanguage.googleapis.com/v1beta/openai"
+                          value={config.groqBaseUrl || "https://api.groq.com/openai/v1"}
+                          onChange={(e) => onUpdateConfig({ groqBaseUrl: e.target.value })}
                           style={inputStyle}
                         />
                       </label>
-                    </div>
-                  )}
 
-                {coderTest && (
-                  <div style={{ marginBottom: 8 }}>
-                    <div
-                      style={{
-                        fontSize: 11,
-                        color: coderTest.ok ? "#86efac" : "#fca5a5",
-                        marginBottom: coderTest.models.length > 0 ? 6 : 0,
-                      }}
-                    >
-                      {coderTest.message}
+                      <label style={fieldLabel}>
+                        <SettingLabel title="Groq Speech-to-Text Model" hint="whisper-large-v3-turbo gives ~250ms accuracy for wake up & dot cues." />
+                        <select
+                          value={config.groqSttModel || "whisper-large-v3-turbo"}
+                          onChange={(e) => onUpdateConfig({ groqSttModel: e.target.value })}
+                          style={inputStyle}
+                        >
+                          <option value="whisper-large-v3-turbo" style={{ background: "#141826" }}>
+                            whisper-large-v3-turbo (Recommended Fast)
+                          </option>
+                          <option value="whisper-large-v3" style={{ background: "#141826" }}>
+                            whisper-large-v3 (Maximum Accuracy)
+                          </option>
+                        </select>
+                      </label>
+
+                      <label style={fieldLabel}>
+                        <SettingLabel title="Groq Main Assistant & Tools Model" hint="Runs Notes, Calendar, Email Draft, Shutdown/Sleep Timers, Brightness & Audio." />
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <select
+                            value={config.groqChatModel || "openai/gpt-oss-120b"}
+                            onChange={(e) => onUpdateConfig({ groqChatModel: e.target.value })}
+                            style={{ ...inputStyle, flex: 1 }}
+                          >
+                            {Array.from(
+                              new Set([
+                                ...(groqTest?.models ?? []).filter((m) => !isNonCodingUtilityModel(m)),
+                                "openai/gpt-oss-120b",
+                                "openai/gpt-oss-20b",
+                                "qwen/qwen3.8-27b",
+                                "qwen/qwen3-32b",
+                                "llama-3.3-70b-versatile",
+                              ])
+                            ).map((opt) => (
+                              <option key={opt} value={opt} style={{ background: "#141826" }}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </label>
                     </div>
-                    {coderTest.models.length > 0 && (
-                      <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
-                        {coderTest.models
-                          .filter((m) => !isNonCodingUtilityModel(m))
-                          .slice(0, 12)
-                          .map((m) => (
-                            <button
-                              key={m}
-                              type="button"
-                              onClick={() => onUpdateConfig({ widgetCoderModel: m })}
-                              style={pillBtn(config.widgetCoderModel === m)}
-                            >
-                              {m}
-                            </button>
-                          ))}
+
+                    {groqTest && (
+                      <div
+                        style={{
+                          marginBottom: 8,
+                          padding: "7px 10px",
+                          borderRadius: 10,
+                          background: groqTest.ok ? "rgba(34,197,94,0.12)" : "rgba(239,68,68,0.14)",
+                          border: groqTest.ok ? "1px solid rgba(74,222,128,0.35)" : "1px solid rgba(248,113,113,0.4)",
+                          fontSize: 11,
+                          color: groqTest.ok ? "#86efac" : "#fca5a5",
+                        }}
+                      >
+                        {groqTest.message}
                       </div>
                     )}
-                  </div>
-                )}
 
-                <div
-                  style={{
-                    borderRadius: 12,
-                    padding: 10,
-                    background: "rgba(0,0,0,0.24)",
-                    border: "1px solid rgba(255,255,255,0.12)",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 6,
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                    <span style={{ fontSize: 11.5, fontWeight: 700 }}>
-                      Coding Provider Playground Test ({(config.coderProvider || "groq").toUpperCase()} · {config.widgetCoderModel || "local-ollama"})
-                    </span>
-                    <button
-                      type="button"
-                      disabled={coderPlaygroundBusy}
-                      onClick={() => void handleRunCoderPlayground()}
-                      style={pillBtn(true)}
-                    >
-                      <Play size={10} />
-                      <span>{coderPlaygroundBusy ? "Running..." : "Test Coder"}</span>
-                    </button>
-                  </div>
-                  <textarea
-                    rows={2}
-                    value={coderPlaygroundPrompt}
-                    onChange={(e) => setCoderPlaygroundPrompt(e.target.value)}
-                    style={{ ...inputStyle, resize: "vertical" }}
-                  />
-                  {coderPlaygroundResult && (
                     <div
-                      className="milk-scroll"
                       style={{
-                        maxHeight: 110,
-                        overflowY: "auto",
-                        borderRadius: 8,
-                        padding: 8,
-                        background: coderPlaygroundResult.ok
-                          ? "rgba(34, 197, 94, 0.12)"
-                          : "rgba(239, 68, 68, 0.16)",
-                        border: coderPlaygroundResult.ok
-                          ? "1px solid rgba(74, 222, 128, 0.35)"
-                          : "1px solid rgba(248, 113, 113, 0.45)",
-                        fontSize: 11,
-                        fontFamily: "var(--font-mono)",
-                        whiteSpace: "pre-wrap",
+                        borderRadius: 12,
+                        padding: 10,
+                        background: "rgba(0,0,0,0.24)",
+                        border: "1px solid rgba(255,255,255,0.12)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
                       }}
                     >
-                      {coderPlaygroundResult.ok
-                        ? `[OK · ${coderPlaygroundResult.modelUsed} · ${coderPlaygroundResult.latencyMs}ms · scrubbed ${coderPlaygroundResult.redactedCount ?? 0}]\n${coderPlaygroundResult.output}`
-                        : `[Error · ${coderPlaygroundResult.latencyMs}ms]\n${coderPlaygroundResult.output}`}
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                        <span style={{ fontSize: 11.5, fontWeight: 700 }}>
+                          Live Groq Connectivity Playground
+                        </span>
+                        <button
+                          type="button"
+                          disabled={playgroundBusy}
+                          onClick={() => void handleRunPlayground()}
+                          style={pillBtn(true)}
+                        >
+                          <Play size={10} />
+                          <span>{playgroundBusy ? "Testing..." : "Run Quick Test"}</span>
+                        </button>
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={playgroundPrompt}
+                        onChange={(e) => setPlaygroundPrompt(e.target.value)}
+                        style={{ ...inputStyle, resize: "vertical" }}
+                      />
+                      {playgroundResult && (
+                        <div
+                          className="milk-scroll"
+                          style={{
+                            maxHeight: 110,
+                            overflowY: "auto",
+                            borderRadius: 8,
+                            padding: 8,
+                            background: playgroundResult.ok ? "rgba(34, 197, 94, 0.12)" : "rgba(239, 68, 68, 0.16)",
+                            border: playgroundResult.ok ? "1px solid rgba(74, 222, 128, 0.35)" : "1px solid rgba(248, 113, 113, 0.45)",
+                            fontSize: 11,
+                            fontFamily: "var(--font-mono)",
+                            whiteSpace: "pre-wrap",
+                          }}
+                        >
+                          {playgroundResult.ok
+                            ? `[OK · ${playgroundResult.modelUsed} · ${playgroundResult.latencyMs}ms]\n${playgroundResult.output}`
+                            : `[Error · ${playgroundResult.latencyMs}ms]\n${playgroundResult.output}`}
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
+                  </div>
+                </>
+              )}
 
-                {/* Hardcoded Coding Guidelines + Local Keyword RAG Templates */}
-                <div
-                  style={{
-                    marginTop: 8,
-                    borderRadius: 12,
-                    padding: 10,
-                    background: "rgba(0,0,0,0.2)",
-                    border: "1px solid rgba(255,255,255,0.12)",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 6,
-                  }}
-                >
+              {settingsSection === "voice" && (
+                <>
+                  {/* Two-Stage Wake + Dot End Cue Visual Explainer */}
                   <div
                     style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 8,
+                      ...cardBoxStyle,
+                      background: "linear-gradient(145deg, rgba(16, 185, 129, 0.14), rgba(14, 165, 233, 0.1))",
+                      border: "1px solid rgba(52, 211, 153, 0.35)",
                     }}
                   >
-                    <div>
-                      <div style={{ fontSize: 11.5, fontWeight: 700 }}>
-                        Hardcoded DOG Engineering Rules &amp; Nothing-OS / SVG RAG Templates
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 8 }}>
+                      <div style={{ fontSize: 13, fontWeight: 720 }}>
+                        Hands-Free 2-Stage Voice Flow (&ldquo;Wake up &lt;word&gt;&rdquo; &rarr; &ldquo;dot&rdquo;)
                       </div>
-                      <div style={{ fontSize: 10.5, opacity: 0.72 }}>
-                        Every DOG prompt automatically injects slot dimensions (1x vs 2x), non-overlapping Grid/Flex guidelines, your custom rules below, and the matching Hydration SVG / Timer / Nothing-OS starter template + <code>window.MilkyWidget</code> persistence.
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateConfig({
-                          customWidgetGuidelines:
-                            DEFAULT_ASSISTANT_CONFIG.customWidgetGuidelines,
-                        })
-                      }
-                      style={pillBtn(false)}
-                    >
-                      Reset Default
-                    </button>
-                  </div>
-                  <textarea
-                    rows={3}
-                    value={
-                      config.customWidgetGuidelines ??
-                      DEFAULT_ASSISTANT_CONFIG.customWidgetGuidelines ??
-                      ""
-                    }
-                    onChange={(e) =>
-                      onUpdateConfig({ customWidgetGuidelines: e.target.value })
-                    }
-                    style={{
-                      ...inputStyle,
-                      fontSize: 11,
-                      fontFamily: "var(--font-mono)",
-                      resize: "vertical",
-                    }}
-                  />
-                </div>
-              </div>
-
-              {/* Groq Hybrid Router & Read-Only Gmail Client Config */}
-              <div style={cardBoxStyle}>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    marginBottom: 8,
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: 13, fontWeight: 700 }}>
-                      Groq Cloud (Kept Dedicated · Secret Scanner) &amp; Quarantined Gmail OAuth
-                    </div>
-                    <div style={{ fontSize: 11, opacity: 0.72 }}>
-                      Personal data (Gmail, Calendar, Notes, Files) stays local on Ollama. Coding-capable Groq models: <code>openai/gpt-oss-120b</code>, <code>openai/gpt-oss-20b</code>, <code>qwen/qwen3.8-27b</code>. (Audio/Guard models like whisper/orpheus/prompt-guard/safeguard are skipped for UI coding.)
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={testingProvider === "groq"}
-                    onClick={() => void handleTestProvider("groq")}
-                    style={pillBtn(Boolean(groqTest?.ok))}
-                  >
-                    <span>{testingProvider === "groq" ? "Testing..." : "Test Groq"}</span>
-                  </button>
-                </div>
-
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "1fr 1fr",
-                    gap: 8,
-                    marginBottom: 8,
-                  }}
-                >
-                  <label style={fieldLabel}>
-                    <span>Groq API Key (gsk_...)</span>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      <input
-                        type={showGroqKey ? "text" : "password"}
-                        value={config.groqApiKey || ""}
-                        onChange={(e) => onUpdateConfig({ groqApiKey: e.target.value })}
-                        placeholder="gsk_..."
-                        style={{ ...inputStyle, flex: 1 }}
-                      />
                       <button
                         type="button"
-                        onClick={() => setShowGroqKey((v) => !v)}
-                        style={pillBtn(false)}
+                        onClick={() => onUpdateConfig({ wakeEnabled: !config.wakeEnabled })}
+                        style={pillBtn(config.wakeEnabled)}
                       >
-                        {showGroqKey ? "Hide" : "Show"}
+                        {config.wakeEnabled ? "Voice Wake: ON" : "Voice Wake: OFF"}
                       </button>
                     </div>
-                  </label>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
+                      <div style={{ padding: "8px 10px", borderRadius: 11, background: "rgba(0,0,0,0.25)" }}>
+                        <div style={{ fontSize: 11, fontWeight: 750, color: "#86efac" }}>
+                          Step 1 · First &ldquo;Wake up &lt;any word&gt;&rdquo;
+                        </div>
+                        <div style={{ fontSize: 10.5, opacity: 0.78, marginTop: 2 }}>
+                          Say &ldquo;Wake up Milky&rdquo; or &ldquo;Wake up Jarvis&rdquo; — warms all active Online/Offline models and opens listening.
+                        </div>
+                      </div>
+                      <div style={{ padding: "8px 10px", borderRadius: 11, background: "rgba(0,0,0,0.25)" }}>
+                        <div style={{ fontSize: 11, fontWeight: 750, color: "#7dd3fc" }}>
+                          Step 2 · Speak Task + &ldquo;dot&rdquo;
+                        </div>
+                        <div style={{ fontSize: 10.5, opacity: 0.78, marginTop: 2 }}>
+                          Say &ldquo;Create a note buy milk dot&rdquo; — saying &ldquo;dot&rdquo; sends your prompt straight to AI without clicking Send.
+                        </div>
+                      </div>
+                    </div>
 
-                  <label style={fieldLabel}>
-                    <span>Groq Coding Model ID (pick coding model or type exact ID)</span>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      <select
-                        value={
-                          Array.from(
-                            new Set([
-                              ...(groqTest?.models ?? []).filter((m) => !isNonCodingUtilityModel(m)),
-                              "openai/gpt-oss-120b",
-                              "openai/gpt-oss-20b",
-                              "qwen/qwen3.8-27b",
-                              "qwen/qwen3-32b",
-                              "llama-3.3-70b-versatile",
-                              "llama-3.1-8b-instant",
-                            ])
-                          ).includes((config.widgetCoderModel || "").replace(/^groq\//i, ""))
-                            ? (config.widgetCoderModel || "").replace(/^groq\//i, "")
-                            : ""
-                        }
-                        onChange={(e) => {
-                          if (e.target.value) {
-                            onUpdateConfig({ widgetCoderModel: e.target.value, coderProvider: "groq" });
-                          }
-                        }}
-                        style={{ ...inputStyle, width: 170 }}
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateConfig({ wakeWord: "Wake up Milky", wakeEnabled: true })}
+                        style={pillBtn(/milky/i.test(config.wakeWord))}
                       >
-                        <option value="" style={{ background: "#141826" }}>
-                          -- Coding Model --
-                        </option>
-                        {Array.from(
-                          new Set([
-                            ...(groqTest?.models ?? []).filter((m) => !isNonCodingUtilityModel(m)),
-                            "openai/gpt-oss-120b",
-                            "openai/gpt-oss-20b",
-                            "qwen/qwen3.8-27b",
-                            "qwen/qwen3-32b",
-                            "llama-3.3-70b-versatile",
-                            "llama-3.1-8b-instant",
-                          ])
-                        ).map((opt) => (
-                          <option key={opt} value={opt} style={{ background: "#141826" }}>
-                            {opt}
-                          </option>
-                        ))}
-                      </select>
+                        Wake up Milky
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateConfig({ wakeWord: "Wake up Jarvis", wakeEnabled: true })}
+                        style={pillBtn(/jarvis/i.test(config.wakeWord))}
+                      >
+                        Wake up Jarvis
+                      </button>
                       <input
                         type="text"
-                        value={(config.widgetCoderModel || "openai/gpt-oss-120b").replace(/^groq\//i, "")}
-                        onChange={(e) => onUpdateConfig({ widgetCoderModel: e.target.value })}
-                        placeholder="openai/gpt-oss-120b"
-                        style={{ ...inputStyle, flex: 1 }}
+                        value={config.wakeWord}
+                        onChange={(e) => onUpdateConfig({ wakeWord: e.target.value })}
+                        aria-label="Custom wake phrase"
+                        placeholder="Custom: Wake up <name>"
+                        style={{ ...inputStyle, flex: 1, minWidth: 160 }}
                       />
                     </div>
-                  </label>
+                  </div>
 
-                  <label style={fieldLabel}>
-                    <span>Groq Base URL</span>
-                    <input
-                      type="text"
-                      value={config.groqBaseUrl || "https://api.groq.com/openai/v1"}
-                      onChange={(e) => onUpdateConfig({ groqBaseUrl: e.target.value })}
-                      style={inputStyle}
-                    />
-                  </label>
-
-                  <label style={fieldLabel}>
-                    <span>Gmail OAuth Client ID (Desktop Loopback · gmail.readonly)</span>
-                    <input
-                      type="text"
-                      value={config.gmailClientId || ""}
-                      onChange={(e) => onUpdateConfig({ gmailClientId: e.target.value })}
-                      placeholder="123456-abc.apps.googleusercontent.com"
-                      style={inputStyle}
-                    />
-                  </label>
-                </div>
-
-                {groqTest && (
-                  <div style={{ marginBottom: 8 }}>
+                  {/* Microphone Routing */}
+                  <div style={cardBoxStyle}>
                     <div
                       style={{
-                        fontSize: 11,
-                        color: groqTest.ok ? "#86efac" : "#fca5a5",
-                        marginBottom: groqTest.models.length > 0 ? 6 : 0,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        marginBottom: 8,
                       }}
                     >
-                      {groqTest.message}
-                    </div>
-                    {groqTest.models.length > 0 && (
-                      <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
-                        {groqTest.models.slice(0, 16).map((m) => {
-                          const nonCoding = isNonCodingUtilityModel(m);
-                          return (
-                            <button
-                              key={m}
-                              type="button"
-                              disabled={nonCoding}
-                              title={
-                                nonCoding
-                                  ? "Audio / Guard model (cannot generate HTML code)"
-                                  : "Use this model for Groq & Coding"
-                              }
-                              onClick={() =>
-                                onUpdateConfig({ widgetCoderModel: m, coderProvider: "groq" })
-                              }
-                              style={{
-                                ...pillBtn(
-                                  (config.widgetCoderModel || "").replace(/^groq\//i, "") === m
-                                ),
-                                opacity: nonCoding ? 0.42 : 1,
-                                cursor: nonCoding ? "not-allowed" : "pointer",
-                              }}
-                            >
-                              {m}
-                              {nonCoding ? " [Audio/Guard]" : ""}
-                            </button>
-                          );
-                        })}
+                      <div>
+                        <div style={{ fontSize: 13, fontWeight: 700 }}>
+                          Microphone Routing &amp; Level ({audioDevices.length} found)
+                        </div>
+                        <div style={{ fontSize: 11, opacity: 0.72 }}>
+                          Auto prioritizes Bluetooth headsets &amp; wired earphones over built-in arrays via Windows WASAPI.
+                        </div>
                       </div>
-                    )}
-                  </div>
-                )}
+                      <button
+                        type="button"
+                        onClick={() => void onRefreshAudioDevices()}
+                        style={pillBtn(false)}
+                      >
+                        <RefreshCw size={11} />
+                        <span>Refresh Mics</span>
+                      </button>
+                    </div>
 
-                {/* Inline Groq Playground Test */}
-                <div
-                  style={{
-                    borderRadius: 12,
-                    padding: 10,
-                    background: "rgba(0,0,0,0.24)",
-                    border: "1px solid rgba(255,255,255,0.12)",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 6,
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 8,
-                    }}
-                  >
-                    <span style={{ fontSize: 11.5, fontWeight: 700 }}>
-                      Groq Cloud Playground Test
-                    </span>
-                    <button
-                      type="button"
-                      disabled={playgroundBusy}
-                      onClick={() => void handleRunPlayground()}
-                      style={pillBtn(true)}
-                    >
-                      <Play size={10} />
-                      <span>{playgroundBusy ? "Running..." : "Run Playground"}</span>
-                    </button>
-                  </div>
-                  <textarea
-                    rows={2}
-                    value={playgroundPrompt}
-                    onChange={(e) => setPlaygroundPrompt(e.target.value)}
-                    placeholder="Test prompt sent through Secret Scanner to the selected Groq model..."
-                    style={{ ...inputStyle, resize: "vertical" }}
-                  />
-                  {playgroundResult && (
                     <div
-                      className="milk-scroll"
                       style={{
-                        maxHeight: 120,
-                        overflowY: "auto",
-                        borderRadius: 8,
-                        padding: 8,
-                        background: playgroundResult.ok
-                          ? "rgba(34, 197, 94, 0.12)"
-                          : "rgba(239, 68, 68, 0.16)",
-                        border: playgroundResult.ok
-                          ? "1px solid rgba(74, 222, 128, 0.35)"
-                          : "1px solid rgba(248, 113, 113, 0.45)",
+                        display: "grid",
+                        gridTemplateColumns: "1.4fr 1fr",
+                        gap: 10,
+                        alignItems: "end",
+                      }}
+                    >
+                      <label style={fieldLabel}>
+                        <SettingLabel title="Capture Device" hint="Pick 'Auto' or pin a specific mic/headset." />
+                        <select
+                          aria-label="Cockpit audio device selector"
+                          value={config.audioInputDeviceId || "auto"}
+                          onChange={(e) => onUpdateConfig({ audioInputDeviceId: e.target.value })}
+                          style={{ ...inputStyle, cursor: "pointer" }}
+                        >
+                          <option value="auto" style={{ background: "#121728" }}>
+                            Auto (Bluetooth / Wired Headset Priority)
+                          </option>
+                          {audioDevices.map((dev) => (
+                            <option key={dev.id} value={dev.id} style={{ background: "#121728" }}>
+                              [{dev.kind.toUpperCase()}] {dev.name}
+                              {dev.isRecommended ? " (Recommended)" : ""}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label style={fieldLabel}>
+                        <SettingLabel title={`Mic Boost Gain: ${(config.micGain ?? 1.5).toFixed(1)}x`} hint="Increase if quiet headset mic fails to trigger speech." />
+                        <input
+                          type="range"
+                          min={0.8}
+                          max={4.0}
+                          step={0.1}
+                          value={config.micGain ?? 1.5}
+                          onChange={(e) => onUpdateConfig({ micGain: Number(e.target.value) })}
+                          className="milk-slider"
+                          style={{ width: "100%" }}
+                        />
+                      </label>
+                    </div>
+
+                    <div
+                      style={{
+                        marginTop: 8,
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 10,
                         fontSize: 11,
                         fontFamily: "var(--font-mono)",
-                        whiteSpace: "pre-wrap",
                       }}
                     >
-                      {playgroundResult.ok
-                        ? `[OK · ${playgroundResult.modelUsed} · ${playgroundResult.latencyMs}ms · scrubbed ${playgroundResult.redactedCount ?? 0}]\n${playgroundResult.output}`
-                        : `[Error · ${playgroundResult.latencyMs}ms]\n${playgroundResult.output}`}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div style={cardBoxStyle}>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    marginBottom: 8,
-                  }}
-                >
-                  <div style={{ fontSize: 13, fontWeight: 700 }}>
-                    Local Ollama Models &amp; Pulling
-                  </div>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    <button
-                      type="button"
-                      onClick={() => void onStartOllama()}
-                      style={pillBtn(false)}
-                    >
-                      <Power size={12} />
-                      <span>Start Ollama</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void onUnloadVram()}
-                      style={pillBtn(false)}
-                    >
-                      <span>Unload VRAM</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "1fr 1fr",
-                    gap: 10,
-                    marginBottom: 10,
-                  }}
-                >
-                  <label style={fieldLabel}>
-                    <span>Active GPU Model</span>
-                    <input
-                      type="text"
-                      value={config.activeModel}
-                      onChange={(e) =>
-                        onUpdateConfig({ activeModel: e.target.value })
-                      }
-                      style={inputStyle}
-                    />
-                  </label>
-                  <label style={fieldLabel}>
-                    <span>Gaming CPU Model</span>
-                    <input
-                      type="text"
-                      value={config.gamingCpuModel}
-                      onChange={(e) =>
-                        onUpdateConfig({ gamingCpuModel: e.target.value })
-                      }
-                      style={inputStyle}
-                    />
-                  </label>
-                </div>
-
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  <button
-                    type="button"
-                    onClick={() => void onPullModel("qwen3.5:2b")}
-                    style={pillBtn(false)}
-                  >
-                    <Download size={12} />
-                    <span>Pull qwen3.5:2b (~2.0 GB)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void onPullModel("qwen3.5:0.8b")}
-                    style={pillBtn(false)}
-                  >
-                    <Download size={12} />
-                    <span>Pull qwen3.5:0.8b (~0.7 GB)</span>
-                  </button>
-                </div>
-
-                {pullProgressLabel && (
-                  <div
-                    style={{
-                      marginTop: 8,
-                      fontSize: 11,
-                      fontFamily: "var(--font-mono)",
-                      color: "#93c5fd",
-                    }}
-                  >
-                    {pullProgressLabel}
-                  </div>
-                )}
-
-                {runtimeStatus && runtimeStatus.installedModels.length > 0 && (
-                  <div
-                    style={{
-                      marginTop: 10,
-                      display: "flex",
-                      flexWrap: "wrap",
-                      gap: 6,
-                    }}
-                  >
-                    {runtimeStatus.installedModels.map((m) => (
-                      <button
-                        key={m.name}
-                        type="button"
-                        onClick={() =>
-                          onUpdateConfig({ activeModel: m.name })
-                        }
-                        style={pillBtn(config.activeModel === m.name)}
+                      <span style={{ opacity: 0.78 }}>
+                        Input ({voiceTelemetry.state}): {voiceTelemetry.deviceName}
+                      </span>
+                      <div
+                        style={{
+                          flex: 1,
+                          height: 6,
+                          borderRadius: 999,
+                          background: "rgba(255,255,255,0.14)",
+                          overflow: "hidden",
+                        }}
                       >
-                        <span>
-                          {m.name} ({m.sizeMb} MB{m.isLoaded ? " · LOADED" : ""})
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div style={cardBoxStyle}>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    marginBottom: 8,
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: 13, fontWeight: 700 }}>
-                      Wake Word (openWakeWord · Phase 7)
-                    </div>
-                    <div style={{ fontSize: 11, opacity: 0.72 }}>
-                      &ldquo;Wake up Milky&rdquo; gives cleaner acoustic uniqueness
-                      &amp; fewer accidental TV/YouTube false wakes than &ldquo;Wake up Daddy&rdquo;.
+                        <div
+                          style={{
+                            height: "100%",
+                            width: `${Math.min(100, Math.round(voiceTelemetry.rms * 100))}%`,
+                            background:
+                              voiceTelemetry.state === "speech" || voiceTelemetry.state === "armed"
+                                ? "#38bdf8"
+                                : "#4ade80",
+                            transition: "width 0.08s linear",
+                          }}
+                        />
+                      </div>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateConfig({ wakeEnabled: !config.wakeEnabled })
-                    }
-                    style={pillBtn(config.wakeEnabled)}
-                  >
-                    {config.wakeEnabled ? "Wake ON" : "Wake OFF"}
-                  </button>
-                </div>
 
-                <div
-                  style={{
-                    display: "flex",
-                    gap: 8,
-                    flexWrap: "wrap",
-                    alignItems: "center",
-                  }}
-                >
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateConfig({
-                        wakeWord: "Wake up Milky",
-                        wakeEnabled: true,
-                      })
-                    }
-                    style={pillBtn(/milky/i.test(config.wakeWord))}
-                  >
-                    Wake up Milky (Recommended)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateConfig({
-                        wakeWord: "Wake up Daddy",
-                        wakeEnabled: true,
-                      })
-                    }
-                    style={pillBtn(/daddy/i.test(config.wakeWord))}
-                  >
-                    Wake up Daddy
-                  </button>
-                  <input
-                    type="text"
-                    value={config.wakeWord}
-                    onChange={(e) =>
-                      onUpdateConfig({ wakeWord: e.target.value })
-                    }
-                    aria-label="Custom wake phrase"
-                    style={{ ...inputStyle, flex: 1, minWidth: 160 }}
-                  />
-                </div>
-              </div>
-
-              <div style={cardBoxStyle}>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    marginBottom: 8,
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: 13, fontWeight: 700 }}>
-                      Microphone Routing &amp; Voice Level (Bluetooth / Earphones / Drivers)
-                    </div>
-                    <div style={{ fontSize: 11, opacity: 0.72 }}>
-                      Auto-follow prefers connected Bluetooth headsets &amp; wired earphones via Windows WASAPI, or pin a specific audio device below.
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void onRefreshAudioDevices()}
-                    style={pillBtn(false)}
-                  >
-                    <RefreshCw size={11} />
-                    <span>Refresh Mics</span>
-                  </button>
-                </div>
-
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "1.4fr 1fr",
-                    gap: 10,
-                    alignItems: "end",
-                  }}
-                >
-                  <label style={fieldLabel}>
-                    <span>Active Capture Device ({audioDevices.length} found)</span>
-                    <select
-                      aria-label="Cockpit audio device selector"
-                      value={config.audioInputDeviceId || "auto"}
-                      onChange={(e) =>
-                        onUpdateConfig({ audioInputDeviceId: e.target.value })
-                      }
-                      style={{ ...inputStyle, cursor: "pointer" }}
-                    >
-                      <option value="auto" style={{ background: "#121728" }}>
-                        Auto (Bluetooth / Wired Headset Priority)
-                      </option>
-                      {audioDevices.map((dev) => (
-                        <option
-                          key={dev.id}
-                          value={dev.id}
-                          style={{ background: "#121728" }}
-                        >
-                          [{dev.kind.toUpperCase()}] {dev.name}
-                          {dev.isRecommended ? " (Recommended)" : ""}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label style={fieldLabel}>
-                    <span>
-                      Mic Boost Gain: {(config.micGain ?? 1.5).toFixed(1)}x
-                    </span>
-                    <input
-                      type="range"
-                      min={0.8}
-                      max={4.0}
-                      step={0.1}
-                      value={config.micGain ?? 1.5}
-                      onChange={(e) =>
-                        onUpdateConfig({ micGain: Number(e.target.value) })
-                      }
-                      className="milk-slider"
-                      style={{ width: "100%" }}
-                    />
-                  </label>
-                </div>
-
-                <div
-                  style={{
-                    marginTop: 8,
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 10,
-                    fontSize: 11,
-                    fontFamily: "var(--font-mono)",
-                  }}
-                >
-                  <span style={{ opacity: 0.78 }}>
-                    Live Input ({voiceTelemetry.state}): {voiceTelemetry.deviceName}
-                  </span>
-                  <div
-                    style={{
-                      flex: 1,
-                      height: 6,
-                      borderRadius: 999,
-                      background: "rgba(255,255,255,0.14)",
-                      overflow: "hidden",
-                    }}
-                  >
+                  {/* Push-to-Talk & Personal Vocabulary */}
+                  <div style={cardBoxStyle}>
                     <div
                       style={{
-                        height: "100%",
-                        width: `${Math.min(100, Math.round(voiceTelemetry.rms * 100))}%`,
-                        background:
-                          voiceTelemetry.state === "speech" ||
-                          voiceTelemetry.state === "armed"
-                            ? "#38bdf8"
-                            : "#4ade80",
-                        transition: "width 0.08s linear",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        flexWrap: "wrap",
+                        marginBottom: 8,
                       }}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Larkyn-Style Push-to-Talk Hotkey Recorder & Personal Vocabulary */}
-              <div style={cardBoxStyle}>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    flexWrap: "wrap",
-                    marginBottom: 8,
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: 13, fontWeight: 700, display: "flex", alignItems: "center", gap: 6 }}>
-                      <Mic size={13} />
-                      <span>Push-to-Talk Hotkey &amp; Personal Vocabulary</span>
-                    </div>
-                    <div style={{ fontSize: 11, opacity: 0.72 }}>
-                      Supports modifier-only combos (e.g. Ctrl+Win). Fullscreen gaming anti-overlay keeps floating pills off unless explicitly enabled.
-                    </div>
-                  </div>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    {(["hold", "toggle"] as const).map((mode) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        onClick={() => onUpdateConfig({ pttBehavior: mode })}
-                        style={pillBtn((config.pttBehavior || "hold") === mode)}
-                      >
-                        {mode === "hold" ? "Hold to Talk" : "Toggle Press"}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
-                  <button
-                    type="button"
-                    onClick={() => setRecordingHotkey((v) => !v)}
-                    style={pillBtn(recordingHotkey)}
-                  >
-                    <Keyboard size={11} />
-                    <span>
-                      {recordingHotkey
-                        ? "Press keys (or Esc to cancel)..."
-                        : `Hotkey: ${config.pttHotkey || "Ctrl+Win"} (Click to Record)`}
-                    </span>
-                  </button>
-                  {["Ctrl+Win", "Ctrl+Shift+Space", "Alt+Space", "F9"].map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => onUpdateConfig({ pttHotkey: preset })}
-                      style={pillBtn((config.pttHotkey || "Ctrl+Win") === preset)}
                     >
-                      {preset}
-                    </button>
-                  ))}
-                </div>
+                      <div>
+                        <div style={{ fontSize: 13, fontWeight: 700, display: "flex", alignItems: "center", gap: 6 }}>
+                          <Keyboard size={13} />
+                          <span>Push-to-Talk Hotkey &amp; Vocabulary Hints</span>
+                        </div>
+                        <div style={{ fontSize: 11, opacity: 0.72 }}>
+                          Hold or toggle shortcut sends directly on release; add custom words Whisper should never misspell.
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        {(["hold", "toggle"] as const).map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => onUpdateConfig({ pttBehavior: mode })}
+                            style={pillBtn((config.pttBehavior || "hold") === mode)}
+                          >
+                            {mode === "hold" ? "Hold to Talk" : "Toggle Press"}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
 
-                <label
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 7,
-                    fontSize: 11.5,
-                    cursor: "pointer",
-                    marginBottom: 10,
-                    color: "rgba(255,255,255,0.88)",
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={Boolean(config.allowFullscreenPttPill)}
-                    onChange={(e) =>
-                      onUpdateConfig({ allowFullscreenPttPill: e.target.checked })
-                    }
-                  />
-                  <span>Allow Push-to-Talk Pill Overlay in Fullscreen Apps/Games (default OFF)</span>
-                </label>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
+                      <button
+                        type="button"
+                        onClick={() => setRecordingHotkey((v) => !v)}
+                        style={pillBtn(recordingHotkey)}
+                      >
+                        <Keyboard size={11} />
+                        <span>
+                          {recordingHotkey
+                            ? "Press keys (or Esc to cancel)..."
+                            : `Hotkey: ${config.pttHotkey || "Ctrl+Alt+Space"} (Record)`}
+                        </span>
+                      </button>
+                      {["Ctrl+Alt+Space", "Ctrl+Win", "Alt+Space", "F9"].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => onUpdateConfig({ pttHotkey: preset })}
+                          style={pillBtn((config.pttHotkey || "Ctrl+Alt+Space") === preset)}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
 
-                <form onSubmit={handleAddVocab} style={{ display: "flex", gap: 8, marginBottom: 8 }}>
-                  <input
-                    type="text"
-                    value={newVocabWord}
-                    onChange={(e) => setNewVocabWord(e.target.value)}
-                    placeholder="Personal vocabulary term (e.g. MilkyShell, Milky, Ollama, Groq)"
-                    style={{ ...inputStyle, flex: 1 }}
-                  />
-                  <button type="submit" style={pillBtn(true)}>
-                    <Plus size={12} />
-                    <span>Add Term</span>
-                  </button>
-                </form>
-
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                  {(config.personalVocabulary ?? []).map((term) => (
-                    <span
-                      key={term}
+                    <label
                       style={{
                         display: "inline-flex",
                         alignItems: "center",
-                        gap: 5,
-                        padding: "3px 9px",
-                        borderRadius: 999,
-                        background: "rgba(56,189,248,0.16)",
-                        border: "1px solid rgba(56,189,248,0.34)",
-                        fontSize: 11,
+                        gap: 7,
+                        fontSize: 11.5,
+                        cursor: "pointer",
+                        marginBottom: 10,
+                        color: "rgba(255,255,255,0.88)",
                       }}
                     >
-                      <span>{term}</span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateConfig({
-                            personalVocabulary: (config.personalVocabulary ?? []).filter(
-                              (w) => w !== term
-                            ),
-                          })
-                        }
-                        style={{
-                          border: "none",
-                          background: "transparent",
-                          color: "rgba(255,255,255,0.72)",
-                          cursor: "pointer",
-                          padding: 0,
-                          display: "flex",
-                        }}
-                      >
-                        <X size={11} />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              </div>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(config.allowFullscreenPttPill)}
+                        onChange={(e) => onUpdateConfig({ allowFullscreenPttPill: e.target.checked })}
+                      />
+                      <span>Allow Push-to-Talk floating pill above fullscreen apps/games</span>
+                    </label>
 
-              <div style={cardBoxStyle}>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: 13, fontWeight: 700 }}>
-                      MilkyShell Version &amp; Auto-Update (v{appVersion})
-                    </div>
-                    <div style={{ fontSize: 11, opacity: 0.72 }}>
-                      {updateStatusMsg ||
-                        (updateInfo?.updateAvailable
-                          ? `New release v${updateInfo.latestVersion} available on GitHub`
-                          : `Installed build v${appVersion} — checks GitHub Releases automatically`)}
+                    <form onSubmit={handleAddVocab} style={{ display: "flex", gap: 8, marginBottom: 8 }}>
+                      <input
+                        type="text"
+                        value={newVocabWord}
+                        onChange={(e) => setNewVocabWord(e.target.value)}
+                        placeholder="Add custom word (e.g. MilkyShell, MilkyWatch, Ollama)"
+                        style={{ ...inputStyle, flex: 1 }}
+                      />
+                      <button type="submit" style={pillBtn(true)}>
+                        <Plus size={12} />
+                        <span>Add Word</span>
+                      </button>
+                    </form>
+
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                      {(config.personalVocabulary ?? []).map((term) => (
+                        <span
+                          key={term}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 5,
+                            padding: "3px 9px",
+                            borderRadius: 999,
+                            background: "rgba(56,189,248,0.16)",
+                            border: "1px solid rgba(56,189,248,0.34)",
+                            fontSize: 11,
+                          }}
+                        >
+                          <span>{term}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateConfig({
+                                personalVocabulary: (config.personalVocabulary ?? []).filter((w) => w !== term),
+                              })
+                            }
+                            style={{
+                              border: "none",
+                              background: "transparent",
+                              color: "rgba(255,255,255,0.72)",
+                              cursor: "pointer",
+                              padding: 0,
+                              display: "flex",
+                            }}
+                          >
+                            <X size={11} />
+                          </button>
+                        </span>
+                      ))}
                     </div>
                   </div>
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateConfig({
-                          autoCheckUpdates: !config.autoCheckUpdates,
-                        })
-                      }
-                      style={pillBtn(config.autoCheckUpdates)}
+                </>
+              )}
+
+              {settingsSection === "coder" && (
+                <>
+                  <div style={cardBoxStyle}>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        marginBottom: 8,
+                        flexWrap: "wrap",
+                      }}
                     >
-                      Auto-Check: {config.autoCheckUpdates ? "ON" : "OFF"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void onCheckUpdates()}
-                      style={pillBtn(false)}
+                      <div>
+                        <div style={{ fontSize: 13, fontWeight: 700 }}>
+                          DOG Widget Coding API (Gemini · OpenRouter · Cerebras · Mistral · Groq · Ollama)
+                        </div>
+                        <div style={{ fontSize: 11, opacity: 0.72 }}>
+                          Powers DOG &ldquo;+ Vibe-Code&rdquo; micro-apps separately from Voice/Chat. Falls back to Ollama or Offline RAG Starters when offline.
+                        </div>
+                      </div>
+                      {(config.coderProvider || "groq") !== "local-ollama" && (
+                        <button
+                          type="button"
+                          disabled={testingProvider === "coder"}
+                          onClick={() => void handleTestProvider("coder")}
+                          style={pillBtn(Boolean(coderTest?.ok))}
+                        >
+                          <span>{testingProvider === "coder" ? "Testing..." : "Test Coder API"}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+                      {(Object.keys(CODER_PROVIDER_PRESETS) as Exclude<CoderProviderId, "custom">[]).map((pid) => {
+                        const p = CODER_PROVIDER_PRESETS[pid];
+                        const active = (config.coderProvider || "groq") === pid;
+                        return (
+                          <button
+                            key={pid}
+                            type="button"
+                            onClick={() =>
+                              onUpdateConfig({
+                                coderProvider: pid,
+                                coderBaseUrl: pid === "groq" ? config.coderBaseUrl : p.baseUrl,
+                                widgetCoderModel: p.defaultModel,
+                              })
+                            }
+                            style={pillBtn(active)}
+                          >
+                            {p.short}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {((config.coderProvider || "groq") in CODER_PROVIDER_PRESETS) && (
+                      <div style={{ fontSize: 11, opacity: 0.76, marginBottom: 8 }}>
+                        {CODER_PROVIDER_PRESETS[(config.coderProvider || "groq") as Exclude<CoderProviderId, "custom">].hint}
+                      </div>
+                    )}
+
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
+                      <label style={fieldLabel}>
+                        <SettingLabel title="Widget Coder Model" hint="Model used to generate/refine HTML widgets inside DOG." />
+                        <input
+                          type="text"
+                          list="groq-coder-models"
+                          value={(config.widgetCoderModel || "openai/gpt-oss-120b").replace(/^groq\//i, "")}
+                          onChange={(e) => onUpdateConfig({ widgetCoderModel: e.target.value })}
+                          placeholder="gemini-2.5-flash / openai/gpt-oss-120b"
+                          style={inputStyle}
+                        />
+                        <datalist id="groq-coder-models">
+                          {Array.from(
+                            new Set([
+                              ...(coderTest?.models ?? []),
+                              ...(groqTest?.models ?? []).filter((m) => !isNonCodingUtilityModel(m)),
+                              ...WIDGET_CODER_OPTIONS,
+                            ])
+                          ).map((opt) => (
+                            <option key={opt} value={opt} />
+                          ))}
+                        </datalist>
+                      </label>
+
+                      {(config.coderProvider || "groq") !== "groq" &&
+                        (config.coderProvider || "groq") !== "local-ollama" && (
+                          <label style={fieldLabel}>
+                            <SettingLabel title="Coder API Key (Saved Locally)" hint="Key for Gemini / OpenRouter / Cerebras / Mistral." />
+                            <div style={{ display: "flex", gap: 6 }}>
+                              <input
+                                type={showCoderKey ? "text" : "password"}
+                                value={config.coderApiKey || ""}
+                                onChange={(e) => onUpdateConfig({ coderApiKey: e.target.value })}
+                                placeholder="AIza... / sk-or-... / csk-..."
+                                style={{ ...inputStyle, flex: 1 }}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowCoderKey((v) => !v)}
+                                style={pillBtn(false)}
+                              >
+                                {showCoderKey ? "Hide" : "Show"}
+                              </button>
+                            </div>
+                          </label>
+                        )}
+                    </div>
+
+                    {coderTest && (
+                      <div style={{ fontSize: 11, color: coderTest.ok ? "#86efac" : "#fca5a5", marginBottom: 8 }}>
+                        {coderTest.message}
+                      </div>
+                    )}
+
+                    <div
+                      style={{
+                        borderRadius: 12,
+                        padding: 10,
+                        background: "rgba(0,0,0,0.24)",
+                        border: "1px solid rgba(255,255,255,0.12)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                      }}
                     >
-                      <RefreshCw size={11} />
-                      <span>Check Updates</span>
-                    </button>
-                    {updateInfo?.updateAvailable && updateInfo.downloadUrl && (
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                        <span style={{ fontSize: 11.5, fontWeight: 700 }}>
+                          Coding Playground ({(config.coderProvider || "groq").toUpperCase()})
+                        </span>
+                        <button
+                          type="button"
+                          disabled={coderPlaygroundBusy}
+                          onClick={() => void handleRunCoderPlayground()}
+                          style={pillBtn(true)}
+                        >
+                          <Play size={10} />
+                          <span>{coderPlaygroundBusy ? "Running..." : "Test Coder"}</span>
+                        </button>
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={coderPlaygroundPrompt}
+                        onChange={(e) => setCoderPlaygroundPrompt(e.target.value)}
+                        style={{ ...inputStyle, resize: "vertical" }}
+                      />
+                      {coderPlaygroundResult && (
+                        <div
+                          className="milk-scroll"
+                          style={{
+                            maxHeight: 110,
+                            overflowY: "auto",
+                            borderRadius: 8,
+                            padding: 8,
+                            background: coderPlaygroundResult.ok ? "rgba(34, 197, 94, 0.12)" : "rgba(239, 68, 68, 0.16)",
+                            border: coderPlaygroundResult.ok ? "1px solid rgba(74, 222, 128, 0.35)" : "1px solid rgba(248, 113, 113, 0.45)",
+                            fontSize: 11,
+                            fontFamily: "var(--font-mono)",
+                            whiteSpace: "pre-wrap",
+                          }}
+                        >
+                          {coderPlaygroundResult.ok
+                            ? `[OK · ${coderPlaygroundResult.modelUsed} · ${coderPlaygroundResult.latencyMs}ms]\n${coderPlaygroundResult.output}`
+                            : `[Error · ${coderPlaygroundResult.latencyMs}ms]\n${coderPlaygroundResult.output}`}
+                        </div>
+                      )}
+                    </div>
+
+                    <div
+                      style={{
+                        marginTop: 8,
+                        borderRadius: 12,
+                        padding: 10,
+                        background: "rgba(0,0,0,0.2)",
+                        border: "1px solid rgba(255,255,255,0.12)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                        <div>
+                          <div style={{ fontSize: 11.5, fontWeight: 700 }}>
+                            Hardcoded DOG Engineering Guidelines (Sent on Every Prompt)
+                          </div>
+                          <div style={{ fontSize: 10.5, opacity: 0.72 }}>
+                            Automatically enforces 1x/2x sizing, zero scrollbars, CSS Grid cell separation, and <code>window.MilkyWidget</code> clicks.
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateConfig({ customWidgetGuidelines: DEFAULT_ASSISTANT_CONFIG.customWidgetGuidelines })
+                          }
+                          style={pillBtn(false)}
+                        >
+                          Reset Default
+                        </button>
+                      </div>
+                      <textarea
+                        rows={4}
+                        value={config.customWidgetGuidelines ?? DEFAULT_ASSISTANT_CONFIG.customWidgetGuidelines ?? ""}
+                        onChange={(e) => onUpdateConfig({ customWidgetGuidelines: e.target.value })}
+                        style={{ ...inputStyle, fontSize: 11, fontFamily: "var(--font-mono)", resize: "vertical" }}
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {settingsSection === "system" && (
+                <>
+                  {/* GPU / Hardware Auto-Detect & VRAM Budget */}
+                  <div style={cardBoxStyle}>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 10,
+                        flexWrap: "wrap",
+                        marginBottom: 10,
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: 13, fontWeight: 700 }}>
+                          Local Ollama &amp; Hardware VRAM Profile
+                        </div>
+                        <div style={{ fontSize: 11, opacity: 0.72 }}>
+                          {detectedHw
+                            ? `${detectedHw.cpuBrand} (${detectedHw.physicalCores}C) · ${(detectedHw.ramTotalMb / 1024).toFixed(1)} GB RAM · ${detectedHw.gpuName} (${detectedHw.vramTotalMb} MB)`
+                            : "Click Auto-Detect to scan your GPU/RAM or choose Active / Gaming / Idle."}
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          disabled={detectBusy}
+                          onClick={() => void handleAutoDetectHardware(true)}
+                          style={pillBtn(Boolean(detectedHw))}
+                        >
+                          <Cpu size={11} />
+                          <span>{detectBusy ? "Scanning..." : "1-Click Hardware Detect"}</span>
+                        </button>
+                        {(["idle", "active", "gaming"] as const).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => void onSetMode(m)}
+                            style={pillBtn(config.mode === m)}
+                          >
+                            {m.toUpperCase()}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
+                      {(Object.keys(MODEL_PRESETS) as ModelPresetKey[]).map((key) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => applyPreset(key)}
+                          style={pillBtn((config.modelPreset || "balanced-4gb") === key)}
+                        >
+                          {MODEL_PRESETS[key].label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 10 }}>
+                      <label style={fieldLabel}>
+                        <SettingLabel title="Local STT (Sidecar)" hint="Used offline or if Groq STT fails." />
+                        <select
+                          value={config.earsModel || "base.en-int8"}
+                          onChange={(e) => onUpdateConfig({ earsModel: e.target.value })}
+                          style={inputStyle}
+                        >
+                          {EARS_OPTIONS.map((opt) => (
+                            <option key={opt} value={opt} style={{ background: "#141826" }}>
+                              faster-whisper {opt}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label style={fieldLabel}>
+                        <SettingLabel title="Ollama GPU Model" hint="Main local assistant model." />
+                        <input
+                          type="text"
+                          value={config.activeModel}
+                          onChange={(e) => onUpdateConfig({ activeModel: e.target.value })}
+                          style={inputStyle}
+                        />
+                      </label>
+                      <label style={fieldLabel}>
+                        <SettingLabel title="Spoken TTS Voice" hint="Windows SAPI speaks replies offline at 0ms." />
+                        <select
+                          value={config.voiceModel || "windows-sapi"}
+                          onChange={(e) => onUpdateConfig({ voiceModel: e.target.value })}
+                          style={inputStyle}
+                        >
+                          {VOICE_OPTIONS.map((opt) => (
+                            <option key={opt} value={opt} style={{ background: "#141826" }}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr auto", gap: 8, alignItems: "end" }}>
+                      <label style={fieldLabel}>
+                        <SettingLabel title={`Temp (${(config.temperature ?? 0.2).toFixed(2)})`} hint="Lower = stricter tool calls; higher = creative text." />
+                        <input
+                          type="range"
+                          min={0}
+                          max={1.2}
+                          step={0.05}
+                          value={config.temperature ?? 0.2}
+                          onChange={(e) => onUpdateConfig({ temperature: Number(e.target.value) })}
+                        />
+                      </label>
+                      <label style={fieldLabel}>
+                        <SettingLabel title={`Top-P (${(config.topP ?? 0.9).toFixed(2)})`} hint="Nucleus sampling diversity cutoff." />
+                        <input
+                          type="range"
+                          min={0.1}
+                          max={1}
+                          step={0.05}
+                          value={config.topP ?? 0.9}
+                          onChange={(e) => onUpdateConfig({ topP: Number(e.target.value) })}
+                        />
+                      </label>
+                      <label style={fieldLabel}>
+                        <SettingLabel title="Max Tokens" hint="Minimum 4096 recommended so DOG HTML doesn't truncate." />
+                        <input
+                          type="number"
+                          min={256}
+                          max={16384}
+                          step={256}
+                          value={config.maxTokens ?? 4096}
+                          onChange={(e) =>
+                            onUpdateConfig({ maxTokens: Math.max(256, Number(e.target.value) || 4096) })
+                          }
+                          style={inputStyle}
+                        />
+                      </label>
                       <button
                         type="button"
-                        onClick={() => void onInstallUpdate()}
-                        style={pillBtn(true)}
+                        disabled={testingProvider === "ollama"}
+                        onClick={() => void handleTestProvider("ollama")}
+                        style={pillBtn(Boolean(ollamaTest?.ok))}
                       >
-                        <Download size={11} />
-                        <span>Update to v{updateInfo.latestVersion}</span>
+                        <RefreshCw size={11} />
+                        <span>{testingProvider === "ollama" ? "Testing..." : "Test Ollama"}</span>
                       </button>
+                    </div>
+
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+                      <button type="button" onClick={() => void onStartOllama()} style={pillBtn(false)}>
+                        <Power size={12} />
+                        <span>Start Ollama</span>
+                      </button>
+                      <button type="button" onClick={() => void onUnloadVram()} style={pillBtn(false)}>
+                        <span>Unload VRAM</span>
+                      </button>
+                      <button type="button" onClick={() => void onPullModel("qwen3.5:2b")} style={pillBtn(false)}>
+                        <Download size={12} />
+                        <span>Pull qwen3.5:2b</span>
+                      </button>
+                      <button type="button" onClick={() => void onPullModel("qwen3.5:0.8b")} style={pillBtn(false)}>
+                        <Download size={12} />
+                        <span>Pull qwen3.5:0.8b</span>
+                      </button>
+                    </div>
+                    {pullProgressLabel && (
+                      <div style={{ marginTop: 8, fontSize: 11, fontFamily: "var(--font-mono)", color: "#93c5fd" }}>
+                        {pullProgressLabel}
+                      </div>
                     )}
                   </div>
-                </div>
-              </div>
+
+                  {/* MilkyShell Updates */}
+                  <div style={cardBoxStyle}>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                      <div>
+                        <div style={{ fontSize: 13, fontWeight: 700 }}>
+                          MilkyShell Build &amp; Auto-Updater (v{appVersion})
+                        </div>
+                        <div style={{ fontSize: 11, opacity: 0.72 }}>
+                          {updateStatusMsg ||
+                            (updateInfo?.updateAvailable
+                              ? `New release v${updateInfo.latestVersion} available on GitHub`
+                              : `Installed v${appVersion} · checks GitHub Releases automatically`)}
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          onClick={() => onUpdateConfig({ autoCheckUpdates: !config.autoCheckUpdates })}
+                          style={pillBtn(config.autoCheckUpdates)}
+                        >
+                          Auto-Check: {config.autoCheckUpdates ? "ON" : "OFF"}
+                        </button>
+                        <button type="button" onClick={() => void onCheckUpdates()} style={pillBtn(false)}>
+                          <RefreshCw size={11} />
+                          <span>Check Updates</span>
+                        </button>
+                        {updateInfo?.updateAvailable && updateInfo.downloadUrl && (
+                          <button type="button" onClick={() => void onInstallUpdate()} style={pillBtn(true)}>
+                            <Download size={11} />
+                            <span>Update to v{updateInfo.latestVersion}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
             </>
           )}
 
@@ -2698,6 +2654,48 @@ const inputStyle: React.CSSProperties = {
   fontFamily: "var(--font-mono)",
   outline: "none",
 };
+
+function SettingLabel({ title, hint }: { title: string; hint: string }) {
+  return (
+    <span style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+      <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 650 }}>
+        <span>{title}</span>
+        <HelpCircle size={10.5} style={{ opacity: 0.65 }} />
+      </span>
+      <span style={{ fontSize: 9.8, opacity: 0.64, fontWeight: 400, lineHeight: 1.25 }}>
+        {hint}
+      </span>
+    </span>
+  );
+}
+
+function iconBadge(bg: string): React.CSSProperties {
+  return {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    background: bg,
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+    boxShadow: "0 4px 12px rgba(0,0,0,0.3)",
+  };
+}
+
+function statusDotBadge(ok: boolean, _label: string): React.CSSProperties {
+  return {
+    fontSize: 9.5,
+    fontWeight: 750,
+    fontFamily: "var(--font-mono)",
+    padding: "2px 8px",
+    borderRadius: 999,
+    background: ok ? "rgba(34, 197, 94, 0.25)" : "rgba(255, 255, 255, 0.12)",
+    border: ok ? "1px solid rgba(74, 222, 128, 0.55)" : "1px solid rgba(255, 255, 255, 0.22)",
+    color: ok ? "#86efac" : "rgba(255,255,255,0.75)",
+    whiteSpace: "nowrap",
+  };
+}
 
 function pillBtn(active: boolean): React.CSSProperties {
   return {

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { motion } from "framer-motion";
 import { GripHorizontal, ImagePlus, Pin, PinOff, Plus, X } from "lucide-react";
 import { NOTE_COLOR_ORDER, NOTE_THEMES } from "../lib/noteThemes";
 import { extractImagesFromClipboardOrFiles } from "../lib/noteImages";
-import { getDesktopSafeBounds } from "../lib/autoArrange";
+import { clampPopupPosition, getDesktopSafeBounds } from "../lib/autoArrange";
 import { StickyNote, StickyNoteColor } from "../types/shell";
 
 interface FloatingStickyNoteProps {
@@ -154,10 +155,7 @@ export function FloatingStickyNote({
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        setCtxMenu({
-          x: Math.min(window.innerWidth - 170, e.clientX),
-          y: Math.min(window.innerHeight - 130, e.clientY),
-        });
+        setCtxMenu(clampPopupPosition(e.clientX, e.clientY, 174, 96));
       }}
       className="specular-sheen"
       style={{
@@ -407,51 +405,53 @@ export function FloatingStickyNote({
           />
         </svg>
       </div>
-      {ctxMenu && (
-        <div
-          onPointerDown={(e) => e.stopPropagation()}
-          className="glossy-panel-dark"
-          style={{
-            position: "fixed",
-            left: ctxMenu.x,
-            top: ctxMenu.y,
-            zIndex: 9999,
-            minWidth: 162,
-            borderRadius: 14,
-            padding: 6,
-            display: "flex",
-            flexDirection: "column",
-            gap: 3,
-            background:
-              "linear-gradient(155deg, rgba(22, 26, 38, 0.96) 0%, rgba(12, 16, 26, 0.95) 100%)",
-            border: "1px solid rgba(255,255,255,0.22)",
-            boxShadow: "0 18px 36px rgba(0,0,0,0.45)",
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => {
-              fileInputRef.current?.click();
-              setCtxMenu(null);
+      {ctxMenu &&
+        createPortal(
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="glossy-panel-dark"
+            style={{
+              position: "fixed",
+              left: ctxMenu.x,
+              top: ctxMenu.y,
+              zIndex: 9999,
+              minWidth: 162,
+              borderRadius: 14,
+              padding: 6,
+              display: "flex",
+              flexDirection: "column",
+              gap: 3,
+              background:
+                "linear-gradient(155deg, rgba(22, 26, 38, 0.96) 0%, rgba(12, 16, 26, 0.95) 100%)",
+              border: "1px solid rgba(255,255,255,0.22)",
+              boxShadow: "0 18px 36px rgba(0,0,0,0.45)",
             }}
-            style={floatingCtxBtn}
           >
-            <ImagePlus size={13} />
-            <span>Insert Image</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onUpdate(note.id, { isPinned: !note.isPinned });
-              setCtxMenu(null);
-            }}
-            style={floatingCtxBtn}
-          >
-            {note.isPinned ? <PinOff size={13} /> : <Pin size={13} />}
-            <span>{note.isPinned ? "Unpin Note" : "Pin Note"}</span>
-          </button>
-        </div>
-      )}
+            <button
+              type="button"
+              onClick={() => {
+                fileInputRef.current?.click();
+                setCtxMenu(null);
+              }}
+              style={floatingCtxBtn}
+            >
+              <ImagePlus size={13} />
+              <span>Insert Image</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onUpdate(note.id, { isPinned: !note.isPinned });
+                setCtxMenu(null);
+              }}
+              style={floatingCtxBtn}
+            >
+              {note.isPinned ? <PinOff size={13} /> : <Pin size={13} />}
+              <span>{note.isPinned ? "Unpin Note" : "Pin Note"}</span>
+            </button>
+          </div>,
+          document.body
+        )}
     </motion.div>
   );
 }

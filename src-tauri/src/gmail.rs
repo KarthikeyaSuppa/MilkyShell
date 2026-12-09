@@ -307,6 +307,7 @@ Output 3-5 crisp smartwatch bullet points highlighting urgent items, senders, an
             content: format!("Summarize these inbox headers and snippets concisely:\n\n{formatted}"),
             tool_calls: None,
             tool_name: None,
+            tool_call_id: None,
         }],
         Vec::new(), // Explicit tools: [] quarantine
         sys.to_string(),

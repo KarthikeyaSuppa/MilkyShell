@@ -564,6 +564,11 @@ export const DEFAULT_ASSISTANT_CONFIG: AssistantConfig = {
   gmailClientId: "",
   gmailAccessToken: "",
   gmailRefreshToken: "",
+  aiEngineMode: "offline",
+  groqChatModel: "openai/gpt-oss-120b",
+  groqSttModel: "whisper-large-v3-turbo",
+  lastCloudTransitionReason: "",
+  lastCloudTransitionAt: 0,
 };
 
 export const DEFAULT_ASSISTANT_STORE: AssistantStore = {
@@ -911,6 +916,10 @@ export async function configureVoiceListener(cfg: AssistantConfig): Promise<void
       personalVocabulary: cfg.personalVocabulary ?? [],
       earsModel: cfg.earsModel ?? "faster-whisper-base-cpu",
       voiceModel: cfg.voiceModel ?? "windows-sapi",
+      aiEngineMode: cfg.aiEngineMode ?? "offline",
+      groqBaseUrl: cfg.groqBaseUrl ?? "https://api.groq.com/openai/v1",
+      groqApiKey: cfg.groqApiKey ?? "",
+      groqSttModel: cfg.groqSttModel ?? "whisper-large-v3-turbo",
     },
   });
 }
@@ -926,7 +935,7 @@ export async function setVoiceTtsSpeaking(speaking: boolean): Promise<void> {
 }
 
 export async function getAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return "3.0.1";
+  if (!isTauriRuntime()) return "3.1.0";
   return await invoke<string>("get_app_version_cmd");
 }
 

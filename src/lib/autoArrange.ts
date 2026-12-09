@@ -107,3 +107,27 @@ export function getDesktopSafeBounds(): WorkspaceBounds {
     height: Math.max(240, window.innerHeight - topMargin - bottomMargin),
   };
 }
+
+/**
+ * Computes viewport coordinates for a portaled right-click context menu,
+ * flipping left or upward if opening near the viewport edge.
+ */
+export function clampPopupPosition(
+  clientX: number,
+  clientY: number,
+  menuWidth: number,
+  menuHeight: number,
+  margin = 10
+): { x: number; y: number } {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const x =
+    clientX + menuWidth + margin > vw
+      ? Math.max(margin, clientX - menuWidth)
+      : Math.max(margin, clientX);
+  const y =
+    clientY + menuHeight + margin > vh
+      ? Math.max(margin, clientY - menuHeight)
+      : Math.max(margin, clientY);
+  return { x, y };
+}

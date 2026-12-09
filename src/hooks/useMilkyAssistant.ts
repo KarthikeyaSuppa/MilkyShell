@@ -31,6 +31,7 @@ import {
   speakAssistantReply,
   startOllamaService,
   syncPttHotkey,
+  testLlmConnection,
   unloadOllamaModels,
 } from "../lib/tauri";
 import {
@@ -41,6 +42,7 @@ import {
   AudioInputDeviceInfo,
   ChatMessageEntry,
   ChatToolCallRef,
+  CloudFallbackEvent,
   OllamaHistoryMessage,
   PendingToolConfirmation,
   ShellState,
@@ -87,7 +89,11 @@ export function useMilkyAssistant({
   });
   const [pttActive, setPttActive] = useState(false);
   const [lastHeardSpeech, setLastHeardSpeech] = useState<string | null>(null);
-  const [appVersion, setAppVersion] = useState("3.0.2");
+  const [dictatingDraft, setDictatingDraft] = useState<string | null>(null);
+  const [cloudTransitionNotice, setCloudTransitionNotice] =
+    useState<CloudFallbackEvent | null>(null);
+  const [aiOnlineReady, setAiOnlineReady] = useState(false);
+  const [appVersion, setAppVersion] = useState("3.1.0");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateStatusMsg, setUpdateStatusMsg] = useState<string | null>(null);
 
@@ -174,7 +180,7 @@ export function useMilkyAssistant({
     async function init() {
       const [loaded, ver] = await Promise.all([
         getAssistantStore(),
-        getAppVersion().catch(() => "3.0.2"),
+        getAppVersion().catch(() => "3.1.0"),
       ]);
       if (cancelled) return;
       storeRef.current = loaded;
@@ -206,6 +212,7 @@ export function useMilkyAssistant({
     let unlistenVoiceLevel: (() => void) | undefined;
     let unlistenVoiceTranscript: (() => void) | undefined;
     let unlistenPttHotkey: (() => void) | undefined;
+    let unlistenCloudFallback: (() => void) | undefined;
 
     if (isTauriRuntime()) {
       void listen<{ turnId: string; delta: string }>(
@@ -258,16 +265,55 @@ export function useMilkyAssistant({
               engine: event.payload.engine,
             }));
             setLastHeardSpeech(null);
-            if (!runtimeRef.current?.ollamaRunning) {
-              setPullProgressLabel("Waking Ollama...");
-              void startOllamaService(storeRef.current.config.ollamaBaseUrl)
+            setDictatingDraft(null);
+            const curCfg = storeRef.current.config;
+            if (curCfg.aiEngineMode === "online" && curCfg.groqApiKey?.trim()) {
+              setPullProgressLabel("Activating Groq Cloud models...");
+              void testLlmConnection(
+                "groq",
+                curCfg.groqBaseUrl || "https://api.groq.com/openai/v1",
+                curCfg.groqChatModel || "openai/gpt-oss-120b",
+                curCfg.groqApiKey
+              )
+                .then((res) => {
+                  setAiOnlineReady(res.ok);
+                  if (!res.ok) {
+                    const reason = `Groq warmup failed: ${res.message}`;
+                    setCloudTransitionNotice({
+                      stage: "llm",
+                      reason,
+                      switchedTo: "Local Ollama",
+                      timestampMs: Date.now(),
+                    });
+                    persistStore({
+                      ...storeRef.current,
+                      config: {
+                        ...storeRef.current.config,
+                        lastCloudTransitionReason: reason,
+                        lastCloudTransitionAt: Date.now(),
+                      },
+                    });
+                    void startOllamaService(curCfg.ollamaBaseUrl).catch(() => {});
+                  }
+                })
+                .finally(() => setPullProgressLabel(null))
+                .catch(() => setPullProgressLabel(null));
+            } else if (!runtimeRef.current?.ollamaRunning) {
+              setPullProgressLabel("Starting Ollama...");
+              void startOllamaService(curCfg.ollamaBaseUrl)
                 .then(() => refreshStatus())
                 .finally(() => setPullProgressLabel(null))
                 .catch(() => {});
             }
             return;
           }
+          if (event.payload.kind === "dictating") {
+            setDictatingDraft(event.payload.text.trim());
+            setLastHeardSpeech(null);
+            return;
+          }
           if (event.payload.kind === "heard" && event.payload.text.trim()) {
+            setDictatingDraft(null);
             setLastHeardSpeech(event.payload.text.trim());
             if (heardTimerRef.current) {
               window.clearTimeout(heardTimerRef.current);
@@ -278,6 +324,7 @@ export function useMilkyAssistant({
             return;
           }
           if (event.payload.kind === "command" && event.payload.text.trim()) {
+            setDictatingDraft(null);
             setLastHeardSpeech(null);
             void sendPromptRef.current?.(event.payload.text);
           }
@@ -293,6 +340,22 @@ export function useMilkyAssistant({
       }).then((fn) => {
         unlistenPttHotkey = fn;
       });
+
+      void listen<CloudFallbackEvent>("milkyshell:cloud-fallback", (event) => {
+        if (cancelled || !event.payload) return;
+        setCloudTransitionNotice(event.payload);
+        setAiOnlineReady(false);
+        persistStore({
+          ...storeRef.current,
+          config: {
+            ...storeRef.current.config,
+            lastCloudTransitionReason: `[${event.payload.stage.toUpperCase()}] ${event.payload.reason} -> ${event.payload.switchedTo}`,
+            lastCloudTransitionAt: event.payload.timestampMs || Date.now(),
+          },
+        });
+      }).then((fn) => {
+        unlistenCloudFallback = fn;
+      });
     }
 
     return () => {
@@ -304,8 +367,9 @@ export function useMilkyAssistant({
       unlistenVoiceLevel?.();
       unlistenVoiceTranscript?.();
       unlistenPttHotkey?.();
+      unlistenCloudFallback?.();
     };
-  }, [refreshAudioDevices, refreshStatus]);
+  }, [persistStore, refreshAudioDevices, refreshStatus]);
 
   const speakIfEnabled = useCallback((text: string, cfg: AssistantConfig) => {
     if (!cfg.speakReplies || !text.trim()) return;
@@ -352,7 +416,11 @@ export function useMilkyAssistant({
         patch.voiceSidecarUrl !== undefined ||
         patch.personalVocabulary !== undefined ||
         patch.earsModel !== undefined ||
-        patch.voiceModel !== undefined
+        patch.voiceModel !== undefined ||
+        patch.aiEngineMode !== undefined ||
+        patch.groqBaseUrl !== undefined ||
+        patch.groqApiKey !== undefined ||
+        patch.groqSttModel !== undefined
       ) {
         void configureVoiceListener(next.config);
       }
@@ -628,7 +696,9 @@ export function useMilkyAssistant({
       }
 
       const turnId = `turn-${Date.now()}`;
-      const isOnline = Boolean(runtimeRef.current?.ollamaRunning);
+      const isOnlineCloud =
+        cfg.aiEngineMode === "online" && Boolean(cfg.groqApiKey?.trim());
+      const hasAiEngine = Boolean(runtimeRef.current?.ollamaRunning) || isOnlineCloud;
 
       if (isAuthoritativeDateTimeQuestion(text)) {
         setIsBusy(true);
@@ -646,7 +716,7 @@ export function useMilkyAssistant({
         return;
       }
 
-      const directPlan = tryParseDirectToolPlan(text, !isOnline);
+      const directPlan = tryParseDirectToolPlan(text, !hasAiEngine);
       if (directPlan) {
         setIsBusy(true);
         try {
@@ -663,18 +733,24 @@ export function useMilkyAssistant({
         return;
       }
 
+      const selectedModelLabel = isOnlineCloud
+        ? cfg.groqChatModel || "openai/gpt-oss-120b"
+        : cfg.mode === "gaming"
+          ? cfg.gamingCpuModel
+          : cfg.activeModel;
+
       const userMsg: ChatMessageEntry = {
         id: `msg-u-${Date.now()}`,
         role: "user",
         content: text,
         timestampMs: Date.now(),
-        modelUsed: cfg.mode === "gaming" ? cfg.gamingCpuModel : cfg.activeModel,
+        modelUsed: selectedModelLabel,
         toolCalls: [],
       };
       const baseMessages = [...storeRef.current.messages, userMsg];
       persistStore({ ...storeRef.current, messages: baseMessages });
 
-      let modelOnline = isOnline;
+      let modelOnline = hasAiEngine;
       if (!modelOnline) {
         setIsBusy(true);
         setPullProgressLabel("Starting Ollama...");
@@ -701,7 +777,9 @@ export function useMilkyAssistant({
           id: `msg-a-${Date.now()}`,
           role: "assistant",
           content:
-            "Ollama isn't running yet. Open Modes -> Start Ollama (pull qwen3.5:2b), or use /cmd like /vitals, /tile grid, /vol 50, /open notepad.",
+            cfg.aiEngineMode === "online"
+              ? "Online mode is selected, but your Groq API key isn't entered yet (and local Ollama isn't running). Open Modes / Settings -> Online Mode or Start Ollama."
+              : "Local Ollama isn't running yet. Click Start AI / Start Ollama or switch to Online (Groq) mode, or use slash commands like /vitals, /vol 50, /bright 80, /tile grid.",
           timestampMs: Date.now(),
           modelUsed: "MilkyWatch Info",
           toolCalls: [],
@@ -745,7 +823,14 @@ export function useMilkyAssistant({
             sysPrompt,
             turnId
           );
-          modelUsed = resp.modelUsed;
+          modelUsed = resp.fallbackFromCloudReason
+            ? `${resp.modelUsed} (Fallback from Groq)`
+            : resp.modelUsed;
+          if (resp.providerUsed === "groq") {
+            setAiOnlineReady(true);
+          } else if (resp.fallbackFromCloudReason) {
+            setAiOnlineReady(false);
+          }
           if (resp.assistantContent) {
             finalReply = resp.assistantContent;
           }
@@ -757,7 +842,8 @@ export function useMilkyAssistant({
           history.push({
             role: "assistant",
             content: resp.assistantContent,
-            toolCalls: resp.toolCalls.map((t) => ({
+            toolCalls: resp.toolCalls.map((t, idx) => ({
+              id: t.id ?? `call_${step}_${idx}`,
               type: "function",
               function: {
                 name: t.name,
@@ -766,7 +852,8 @@ export function useMilkyAssistant({
             })),
           });
 
-          for (const proposed of resp.toolCalls) {
+          for (const [tcIdx, proposed] of resp.toolCalls.entries()) {
+            const proposedCallId = proposed.id ?? `call_${step}_${tcIdx}`;
             const args = { ...proposed.arguments };
             if (
               (proposed.name === "open_app" ||
@@ -812,6 +899,7 @@ export function useMilkyAssistant({
               history.push({
                 role: "tool",
                 toolName: proposed.name,
+                toolCallId: proposedCallId,
                 content: `BLOCKED: ${decision.reason}`,
               });
               continue;
@@ -890,6 +978,7 @@ export function useMilkyAssistant({
             history.push({
               role: "tool",
               toolName: proposed.name,
+              toolCallId: proposedCallId,
               content: out.data
                 ? `${out.summary}\n${JSON.stringify(out.data)}`
                 : out.summary,
@@ -1043,16 +1132,72 @@ export function useMilkyAssistant({
     [isBusy, runDirectSingleTool]
   );
 
-  const handleStartOllama = useCallback(async () => {
-    setPullProgressLabel("Starting Ollama...");
+  const startAllAiModels = useCallback(async (overrideMode?: "online" | "offline") => {
+    const cur = storeRef.current.config;
+    const targetMode = overrideMode ?? cur.aiEngineMode ?? "offline";
+    if (overrideMode && cur.aiEngineMode !== overrideMode) {
+      updateConfig({ aiEngineMode: overrideMode });
+    }
+    if (targetMode === "online") {
+      setPullProgressLabel("Connecting Groq Cloud pipeline...");
+      try {
+        const res = await testLlmConnection(
+          "groq",
+          cur.groqBaseUrl || "https://api.groq.com/openai/v1",
+          cur.groqChatModel || "openai/gpt-oss-120b",
+          cur.groqApiKey || ""
+        );
+        setAiOnlineReady(res.ok);
+        if (res.ok) {
+          setCloudTransitionNotice(null);
+          setPullProgressLabel("Online Ready: Groq Whisper + LLM");
+          window.setTimeout(() => setPullProgressLabel(null), 3200);
+        } else {
+          const ev: CloudFallbackEvent = {
+            stage: "llm",
+            reason: res.message,
+            switchedTo: "Local Ollama Fallback",
+            timestampMs: Date.now(),
+          };
+          setCloudTransitionNotice(ev);
+          updateConfig({
+            lastCloudTransitionReason: `[START] ${res.message} -> falling back to Local Ollama`,
+            lastCloudTransitionAt: Date.now(),
+          });
+          setPullProgressLabel("Groq offline -> Starting Local Ollama...");
+          await startOllamaService(cur.ollamaBaseUrl).catch(() => false);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        updateConfig({
+          lastCloudTransitionReason: `[START] ${msg}`,
+          lastCloudTransitionAt: Date.now(),
+        });
+        setPullProgressLabel(`Cloud error -> ${msg}`);
+      } finally {
+        await refreshStatus();
+        window.setTimeout(() => setPullProgressLabel(null), 3500);
+      }
+      return;
+    }
+
+    setPullProgressLabel("Starting Local Ollama + Whisper...");
     try {
-      await startOllamaService(storeRef.current.config.ollamaBaseUrl);
-      setPullProgressLabel("Ollama online");
+      await startOllamaService(cur.ollamaBaseUrl);
+      setAiOnlineReady(false);
+      setCloudTransitionNotice(null);
+      setPullProgressLabel("Offline Local AI Ready");
     } catch (err) {
       setPullProgressLabel(err instanceof Error ? err.message : String(err));
+    } finally {
+      await refreshStatus();
+      window.setTimeout(() => setPullProgressLabel(null), 3000);
     }
-    await refreshStatus();
-  }, [refreshStatus]);
+  }, [refreshStatus, updateConfig]);
+
+  const handleStartOllama = useCallback(async () => {
+    await startAllAiModels("offline");
+  }, [startAllAiModels]);
 
   const handleUnloadVram = useCallback(async () => {
     await unloadOllamaModels(storeRef.current.config);
@@ -1112,6 +1257,12 @@ export function useMilkyAssistant({
     pttActive,
     lastHeardSpeech,
     clearLastHeardSpeech: () => setLastHeardSpeech(null),
+    dictatingDraft,
+    clearDictatingDraft: () => setDictatingDraft(null),
+    cloudTransitionNotice,
+    clearCloudTransitionNotice: () => setCloudTransitionNotice(null),
+    aiOnlineReady,
+    startAllAiModels,
     appVersion,
     updateInfo,
     updateStatusMsg,
