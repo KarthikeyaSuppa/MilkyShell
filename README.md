@@ -37,27 +37,15 @@ MilkyShell was created to deliver an ultra-responsive, translucent Windows 11 de
 ## Feature Screenshots
 
 <p align="center">
-  <img src="docs/images/milkyshell-ai-watch.png" alt="AI Watch Modes face with VRAM budget and Bluetooth/Earphone Mic selector" width="100%" />
+  <img src="docs/images/milkyshell-desktop.png" alt="MilkyShell Glass Desktop Workspace with Sticky Notes Hub, Calendar, Quick Folders, and AI Watch" width="100%" />
   <br />
-  <em><strong>MilkyWatch Modes &amp; Audio Routing:</strong> Switch Active / Gaming (0 GB VRAM) / Idle modes, monitor VRAM &amp; RAM, toggle Wake Word, and route Bluetooth / Wired Earphones / System Mics.</em>
-</p>
-
-<p align="center">
-  <img src="docs/images/milkyshell-ai-cockpit.png" alt="MilkyWatch AI Cockpit Resources, Wake Word, Microphone Routing and Auto-Update" width="100%" />
-  <br />
-  <em><strong>MilkyWatch AI Cockpit:</strong> Local Ollama models, Wake Word selector, WASAPI Mic Boost &amp; Live Meter, and Built-In GitHub Auto-Updater.</em>
+  <em><strong>Glass Desktop Workspace:</strong> Sticky Notes Hub, Calendar, Quick Folders, Web Shortcuts, Wallpaper Presets, and AI Watch dock.</em>
 </p>
 
 <p align="center">
   <img src="docs/images/milkyshell-switcher.png" alt="Global Alt+Tab Glossy Window Switcher and Win32 Auto-Tiling layouts" width="100%" />
   <br />
   <em><strong>Global <code>Alt+Tab</code> Window Switcher &amp; Auto-Tiling:</strong> Switch live windows or auto-tile in Side by Side, Grid, Focus Split, or Cascade inside safe workspace bounds.</em>
-</p>
-
-<p align="center">
-  <img src="docs/images/milkyshell-quick-settings.png" alt="2-page Windows 11 Quick Settings Control Center" width="100%" />
-  <br />
-  <em><strong>2-Page Quick Settings Center:</strong> Live Wi-Fi, Bluetooth toggle, Energy Saver, Brightness, Core Audio Volume, and battery telemetry.</em>
 </p>
 
 <p align="center">
