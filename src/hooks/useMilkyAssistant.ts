@@ -93,7 +93,7 @@ export function useMilkyAssistant({
   const [cloudTransitionNotice, setCloudTransitionNotice] =
     useState<CloudFallbackEvent | null>(null);
   const [aiOnlineReady, setAiOnlineReady] = useState(false);
-  const [appVersion, setAppVersion] = useState("3.1.0");
+  const [appVersion, setAppVersion] = useState("3.1.1");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateStatusMsg, setUpdateStatusMsg] = useState<string | null>(null);
 
@@ -180,7 +180,7 @@ export function useMilkyAssistant({
     async function init() {
       const [loaded, ver] = await Promise.all([
         getAssistantStore(),
-        getAppVersion().catch(() => "3.1.0"),
+        getAppVersion().catch(() => "3.1.1"),
       ]);
       if (cancelled) return;
       storeRef.current = loaded;

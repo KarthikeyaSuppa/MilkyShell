@@ -1986,7 +1986,7 @@ $raw = [Console]::In.ReadToEnd()
 $reqObj = $raw | ConvertFrom-Json
 $client = New-Object System.Net.Http.HttpClient
 $client.Timeout = [TimeSpan]::FromSeconds(45)
-$client.DefaultRequestHeaders.UserAgent.ParseAdd("MilkyShell/3.1.0")
+$client.DefaultRequestHeaders.UserAgent.ParseAdd("MilkyShell/3.1.1")
 $method = if ($reqObj.method) { [System.Net.Http.HttpMethod]::new($reqObj.method) } else { [System.Net.Http.HttpMethod]::Post }
 $msg = New-Object System.Net.Http.HttpRequestMessage($method, $reqObj.endpoint)
 if ($reqObj.apiKey) {
@@ -2007,7 +2007,8 @@ if ($reqObj.multipartWavBase64) {
   if ($reqObj.language) {
     $mp.Add((New-Object System.Net.Http.StringContent($reqObj.language, [System.Text.Encoding]::UTF8)), "language")
   }
-  $mp.Add((New-Object System.Net.Http.StringContent("json", [System.Text.Encoding]::UTF8)), "response_format")
+  $fmt = if ($reqObj.responseFormat) { $reqObj.responseFormat } else { "json" }
+  $mp.Add((New-Object System.Net.Http.StringContent($fmt, [System.Text.Encoding]::UTF8)), "response_format")
   $msg.Content = $mp
 } elseif ($reqObj.bodyJson) {
   $msg.Content = New-Object System.Net.Http.StringContent($reqObj.bodyJson, [System.Text.Encoding]::UTF8, "application/json")

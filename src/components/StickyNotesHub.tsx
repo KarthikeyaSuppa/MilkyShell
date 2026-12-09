@@ -839,19 +839,9 @@ export function StickyNotesHub({
                     }}
                   />
 
-                  <textarea
+                  {/* Unified Inner Note Body Sheet (text + attached images live inside the same note box) */}
+                  <div
                     className="milk-scroll"
-                    value={note.content}
-                    placeholder="Capture a quick note (Ctrl+V or drop images)..."
-                    onChange={(e) =>
-                      onUpdateNote(note.id, { content: e.target.value })
-                    }
-                    onPaste={(e) => {
-                      const files = e.clipboardData?.files;
-                      if (files && files.length > 0) {
-                        void appendImagesToNote(note.id, files);
-                      }
-                    }}
                     onDragOver={(e) => e.preventDefault()}
                     onDrop={(e) => {
                       e.preventDefault();
@@ -859,85 +849,112 @@ export function StickyNotesHub({
                     }}
                     style={{
                       flex: 1,
-                      minHeight: 88,
-                      resize: "none",
-                      border: "none",
+                      minHeight: 96,
                       borderRadius: 12,
                       background: theme.inputBg,
-                      color: theme.text,
-                      fontSize: 12,
-                      lineHeight: 1.48,
-                      fontFamily: "inherit",
                       padding: "8px 10px",
-                      outline: "none",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 8,
+                      overflowY: "auto",
                     }}
-                  />
-
-                  {(note.images?.length ?? 0) > 0 && (
-                    <div
+                  >
+                    <textarea
                       className="milk-scroll"
-                      style={{
-                        display: "flex",
-                        gap: 6,
-                        overflowX: "auto",
-                        paddingBottom: 2,
+                      value={note.content}
+                      placeholder="Capture a quick note (Ctrl+V or drop images)..."
+                      onChange={(e) =>
+                        onUpdateNote(note.id, { content: e.target.value })
+                      }
+                      onPaste={(e) => {
+                        const files = e.clipboardData?.files;
+                        if (files && files.length > 0) {
+                          void appendImagesToNote(note.id, files);
+                        }
                       }}
-                    >
-                      {(note.images ?? []).map((src, idx) => (
-                        <div
-                          key={`${note.id}-img-${idx}`}
-                          style={{
-                            position: "relative",
-                            flexShrink: 0,
-                            width: 64,
-                            height: 50,
-                            borderRadius: 9,
-                            overflow: "hidden",
-                            border: "1px solid rgba(255,255,255,0.28)",
-                          }}
-                        >
-                          <img
-                            src={src}
-                            alt={`Note visual ${idx + 1}`}
-                            onClick={() => setLightboxImage(src)}
+                      style={{
+                        flex: (note.images?.length ?? 0) > 0 ? "0 0 auto" : 1,
+                        minHeight: (note.images?.length ?? 0) > 0 ? 54 : 76,
+                        width: "100%",
+                        resize: "none",
+                        border: "none",
+                        background: "transparent",
+                        color: theme.text,
+                        fontSize: 12,
+                        lineHeight: 1.48,
+                        fontFamily: "inherit",
+                        padding: 0,
+                        outline: "none",
+                      }}
+                    />
+
+                    {(note.images?.length ?? 0) > 0 && (
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns:
+                            (note.images?.length ?? 0) === 1
+                              ? "minmax(0, 1fr)"
+                              : "repeat(auto-fill, minmax(84px, 1fr))",
+                          gap: 6,
+                        }}
+                      >
+                        {(note.images ?? []).map((src, idx) => (
+                          <div
+                            key={`${note.id}-img-${idx}`}
                             style={{
+                              position: "relative",
                               width: "100%",
-                              height: "100%",
-                              objectFit: "cover",
-                              cursor: "zoom-in",
-                            }}
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onUpdateNote(note.id, {
-                                images: (note.images ?? []).filter((_, i) => i !== idx),
-                              })
-                            }
-                            title="Remove image"
-                            style={{
-                              position: "absolute",
-                              top: 2,
-                              right: 2,
-                              width: 15,
-                              height: 15,
-                              borderRadius: 999,
-                              border: "none",
-                              background: "rgba(0,0,0,0.68)",
-                              color: "#ffffff",
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              cursor: "pointer",
-                              padding: 0,
+                              height: (note.images?.length ?? 0) === 1 ? 102 : 70,
+                              borderRadius: 9,
+                              overflow: "hidden",
+                              border: "1px solid rgba(0,0,0,0.12)",
+                              background: "rgba(0,0,0,0.06)",
                             }}
                           >
-                            <X size={9} />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                            <img
+                              src={src}
+                              alt={`Note visual ${idx + 1}`}
+                              onClick={() => setLightboxImage(src)}
+                              style={{
+                                width: "100%",
+                                height: "100%",
+                                objectFit: "cover",
+                                cursor: "zoom-in",
+                              }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateNote(note.id, {
+                                  images: (note.images ?? []).filter((_, i) => i !== idx),
+                                })
+                              }
+                              title="Remove image"
+                              style={{
+                                position: "absolute",
+                                top: 3,
+                                right: 3,
+                                width: 16,
+                                height: 16,
+                                borderRadius: 999,
+                                border: "none",
+                                background: "rgba(0,0,0,0.68)",
+                                color: "#ffffff",
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                cursor: "pointer",
+                                padding: 0,
+                              }}
+                            >
+                              <X size={9} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
 
                   {note.isPoppedOut && (
                     <div
@@ -1089,104 +1106,122 @@ export function StickyNotesHub({
                     }}
                   />
 
-                  <textarea
+                  {/* Unified Inner Focus Note Body Sheet (text + attached images live inside the same sheet) */}
+                  <div
                     className="milk-scroll"
-                    value={focusedNote.content}
-                    onChange={(e) =>
-                      onUpdateNote(focusedNote.id, { content: e.target.value })
-                    }
-                    onPaste={(e) => {
-                      const files = e.clipboardData?.files;
-                      if (files && files.length > 0) {
-                        void appendImagesToNote(focusedNote.id, files);
-                      }
-                    }}
                     onDragOver={(e) => e.preventDefault()}
                     onDrop={(e) => {
                       e.preventDefault();
                       void appendImagesToNote(focusedNote.id, e.dataTransfer?.files);
                     }}
-                    placeholder="Keep your primary focus note visible here (Ctrl+V or drop images)..."
                     style={{
                       flex: 1,
-                      resize: "none",
-                      border: "none",
+                      minHeight: 0,
                       borderRadius: 14,
                       background: theme.inputBg,
-                      color: theme.text,
-                      fontSize: 13.5,
-                      lineHeight: 1.6,
-                      fontFamily: "inherit",
                       padding: 12,
-                      outline: "none",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 10,
+                      overflowY: "auto",
                     }}
-                  />
-
-                  {(focusedNote.images?.length ?? 0) > 0 && (
-                    <div
+                  >
+                    <textarea
                       className="milk-scroll"
-                      style={{
-                        display: "flex",
-                        gap: 8,
-                        overflowX: "auto",
-                        paddingBottom: 2,
+                      value={focusedNote.content}
+                      onChange={(e) =>
+                        onUpdateNote(focusedNote.id, { content: e.target.value })
+                      }
+                      onPaste={(e) => {
+                        const files = e.clipboardData?.files;
+                        if (files && files.length > 0) {
+                          void appendImagesToNote(focusedNote.id, files);
+                        }
                       }}
-                    >
-                      {(focusedNote.images ?? []).map((src, idx) => (
-                        <div
-                          key={`${focusedNote.id}-focus-img-${idx}`}
-                          style={{
-                            position: "relative",
-                            flexShrink: 0,
-                            width: 96,
-                            height: 74,
-                            borderRadius: 11,
-                            overflow: "hidden",
-                            border: "1px solid rgba(255,255,255,0.28)",
-                          }}
-                        >
-                          <img
-                            src={src}
-                            alt={`Focus attachment ${idx + 1}`}
-                            onClick={() => setLightboxImage(src)}
+                      placeholder="Keep your primary focus note visible here (Ctrl+V or drop images)..."
+                      style={{
+                        flex: (focusedNote.images?.length ?? 0) > 0 ? "0 0 auto" : 1,
+                        minHeight: (focusedNote.images?.length ?? 0) > 0 ? 72 : 120,
+                        width: "100%",
+                        resize: "none",
+                        border: "none",
+                        background: "transparent",
+                        color: theme.text,
+                        fontSize: 13.5,
+                        lineHeight: 1.6,
+                        fontFamily: "inherit",
+                        padding: 0,
+                        outline: "none",
+                      }}
+                    />
+
+                    {(focusedNote.images?.length ?? 0) > 0 && (
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns:
+                            (focusedNote.images?.length ?? 0) === 1
+                              ? "minmax(0, 1fr)"
+                              : "repeat(auto-fill, minmax(140px, 1fr))",
+                          gap: 8,
+                        }}
+                      >
+                        {(focusedNote.images ?? []).map((src, idx) => (
+                          <div
+                            key={`${focusedNote.id}-focus-img-${idx}`}
                             style={{
+                              position: "relative",
                               width: "100%",
-                              height: "100%",
-                              objectFit: "cover",
-                              cursor: "zoom-in",
-                            }}
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onUpdateNote(focusedNote.id, {
-                                images: (focusedNote.images ?? []).filter((_, i) => i !== idx),
-                              })
-                            }
-                            title="Remove image"
-                            style={{
-                              position: "absolute",
-                              top: 4,
-                              right: 4,
-                              width: 17,
-                              height: 17,
-                              borderRadius: 999,
-                              border: "none",
-                              background: "rgba(0,0,0,0.7)",
-                              color: "#ffffff",
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              cursor: "pointer",
-                              padding: 0,
+                              height: (focusedNote.images?.length ?? 0) === 1 ? 185 : 120,
+                              borderRadius: 11,
+                              overflow: "hidden",
+                              border: "1px solid rgba(0,0,0,0.12)",
+                              background: "rgba(0,0,0,0.06)",
                             }}
                           >
-                            <X size={10} />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                            <img
+                              src={src}
+                              alt={`Focus attachment ${idx + 1}`}
+                              onClick={() => setLightboxImage(src)}
+                              style={{
+                                width: "100%",
+                                height: "100%",
+                                objectFit: "cover",
+                                cursor: "zoom-in",
+                              }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateNote(focusedNote.id, {
+                                  images: (focusedNote.images ?? []).filter((_, i) => i !== idx),
+                                })
+                              }
+                              title="Remove image"
+                              style={{
+                                position: "absolute",
+                                top: 5,
+                                right: 5,
+                                width: 19,
+                                height: 19,
+                                borderRadius: 999,
+                                border: "none",
+                                background: "rgba(0,0,0,0.7)",
+                                color: "#ffffff",
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                cursor: "pointer",
+                                padding: 0,
+                              }}
+                            >
+                              <X size={11} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </motion.div>
               );
             })()

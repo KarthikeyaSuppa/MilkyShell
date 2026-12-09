@@ -935,7 +935,7 @@ export async function setVoiceTtsSpeaking(speaking: boolean): Promise<void> {
 }
 
 export async function getAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return "3.1.0";
+  if (!isTauriRuntime()) return "3.1.1";
   return await invoke<string>("get_app_version_cmd");
 }
 

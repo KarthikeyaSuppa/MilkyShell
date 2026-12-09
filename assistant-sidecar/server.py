@@ -24,10 +24,7 @@ _state: dict[str, object] = {
     "whisper_model": None,
 }
 
-DEFAULT_STT_PROMPT = (
-    "Wake up Milky, Wake up Daddy, MilkyShell, AI Watch, calendar reminder, "
-    "sticky note, Bottom Dock, date and time, volume, brightness, open terminal."
-)
+DEFAULT_STT_PROMPT = ""
 
 
 class ModeRequest(BaseModel):
@@ -73,29 +70,24 @@ def _get_whisper_model(model_size: str = "base"):
 
 def _transcribe_source(source: object, wake_word: str | None = None, model_size: str = "base") -> str:
     model = _get_whisper_model(model_size)
-    prompt = f"{wake_word.strip()}, {DEFAULT_STT_PROMPT}" if wake_word else DEFAULT_STT_PROMPT
     segments, _ = model.transcribe(
         source,
         beam_size=1,
         language="en",
         vad_filter=True,
-        vad_parameters={"min_silence_duration_ms": 260},
-        initial_prompt=prompt,
+        vad_parameters={"min_silence_duration_ms": 300, "speech_pad_ms": 180},
     )
-    text = " ".join(seg.text.strip() for seg in segments).strip()
-    if not text:
-        # Retry once without strict VAD in case short wake phrases were clipped by VAD
-        if hasattr(source, "seek"):
-            source.seek(0)
-        segments, _ = model.transcribe(
-            source,
-            beam_size=1,
-            language="en",
-            vad_filter=False,
-            initial_prompt=prompt,
-        )
-        text = " ".join(seg.text.strip() for seg in segments).strip()
-    return text
+    parts: list[str] = []
+    for seg in segments:
+        no_speech = getattr(seg, "no_speech_prob", 0.0) or 0.0
+        comp = getattr(seg, "compression_ratio", 1.0) or 1.0
+        logprob = getattr(seg, "avg_logprob", -0.3) or -0.3
+        if no_speech > 0.52 or comp > 2.2 or logprob < -1.05:
+            continue
+        t = seg.text.strip()
+        if t:
+            parts.append(t)
+    return " ".join(parts).strip()
 
 
 @asynccontextmanager

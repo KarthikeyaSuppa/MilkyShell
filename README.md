@@ -1,4 +1,4 @@
-# MilkyShell (`v3.1.0`)
+# MilkyShell (`v3.1.1`)
 
 A lightweight, native-speed Windows 11 desktop shell overlay, smart workspace, and **hybrid local-first Desktop AI assistant** built with **Tauri v2**, **Rust (Win32 / WinRT / WASAPI / SQLite WAL+FTS5)**, **React 19**, **TypeScript**, and **Framer Motion**.
 
@@ -81,14 +81,14 @@ Another Windows PC **does not need Node.js, Rust, Python, or Visual Studio** onc
   *(On Windows 10, Tauri's NSIS/MSI installer automatically ensures WebView2 Runtime is installed.)*
 
 ### Option A: Download Prebuilt Installer / Auto-Update (Recommended)
-1. Download the latest `MilkyShell_3.1.0_x64-setup.exe` or `MilkyShell_3.1.0_x64_en-US.msi` from [GitHub Releases](https://github.com/KarthikeyaSuppa/MilkyShell/releases).
+1. Download the latest `MilkyShell_3.1.1_x64-setup.exe` or `MilkyShell_3.1.1_x64_en-US.msi` from [GitHub Releases](https://github.com/KarthikeyaSuppa/MilkyShell/releases).
 2. Or build installers locally with:
 ```powershell
 npm run tauri build
 ```
 Tauri outputs native Windows packages under `src-tauri/target/release/bundle/`:
-- **NSIS Setup Installer**: `src-tauri/target/release/bundle/nsis/MilkyShell_3.1.0_x64-setup.exe`
-- **Windows MSI Installer**: `src-tauri/target/release/bundle/msi/MilkyShell_3.1.0_x64_en-US.msi`
+- **NSIS Setup Installer**: `src-tauri/target/release/bundle/nsis/MilkyShell_3.1.1_x64-setup.exe`
+- **Windows MSI Installer**: `src-tauri/target/release/bundle/msi/MilkyShell_3.1.1_x64_en-US.msi`
 - **Direct Executable**: `src-tauri/target/release/milkyshell.exe`
 
 Once installed, open **Start Menu → Settings (`⚙`)** or **MilkyWatch Cockpit → Resources** anytime to **Check Updates** and install new GitHub Releases in one click.
@@ -252,6 +252,10 @@ MilkyShell/
 ---
 
 ## Feature & Fix Changelog
+
+### v3.1.1 — Whisper Silence Hallucination Suppression & In-Note Image Sheet Hotfix
+- **Zero Whisper Prompt Poisoning & Silence Hallucination Suppression:** Cleared `DEFAULT_STT_PROMPT` (`Wake up Milky, Ollama, Qwen`) across both local `faster-whisper` (`assistant-sidecar/server.py`) and Groq Whisper (`src-tauri/src/voice.rs`) so silent static never echoes seeded words, removed the `vad_filter=False` silence retry fallback, enabled `verbose_json` segment quality gating (`no_speech_prob`, `compression_ratio`, `avg_logprob`), tightened WASAPI VAD onset thresholds (`4` consecutive frames), gated low-RMS room noise out before transcription, and added repetition-loop detection (`is_whisper_hallucination`).
+- **Images Inside Sticky Note Body Sheet:** Moved attached note image previews inside the inner `theme.inputBg` scrollable note sheet across both Grid/Focus cards (`StickyNotesHub.tsx`) and popped-out floating notes (`FloatingStickyNote.tsx`) instead of sitting outside at the bottom margin.
 
 ### `v3.1.0` — Online Groq Tool Pipeline, Two-Stage `"wake up <word> ... dot"` Voice, Portal Notes Menu & Visual Settings
 - [x] **Online Groq Cloud Tool Pipeline & Automatic Local Fallback (`assistant.rs`, `voice.rs`)** — Added strict TLS HTTPS `run_groq_chat_turn` + `run_hybrid_chat_turn` powering Sticky Notes, Calendar Reminders, Shutdown/Sleep Timers (`schedule_power_countdown` / `abort_power_countdown`), Brightness, Audio, Apps, and Gmail Draft Composer (`compose_email_draft`), plus Groq Whisper (`whisper-large-v3-turbo`) STT and live fallback error telemetry saved to Settings.

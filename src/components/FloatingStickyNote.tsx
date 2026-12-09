@@ -287,14 +287,13 @@ export function FloatingStickyNote({
         }}
       />
 
-      {/* Body Editor */}
-      <textarea
+      {/* Unified Note Body Sheet (text + attached images live inside the same sheet) */}
+      <div
         className="milk-scroll"
-        value={note.content}
-        placeholder="Write something (Ctrl+V to paste images)..."
-        onChange={(e) => onUpdate(note.id, { content: e.target.value })}
-        onPaste={(e) => {
-          const files = e.clipboardData?.files;
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          const files = e.dataTransfer?.files;
           if (files && files.length > 0) {
             void extractImagesFromClipboardOrFiles(files).then((imgs) => {
               if (imgs.length > 0) {
@@ -305,79 +304,107 @@ export function FloatingStickyNote({
         }}
         style={{
           flex: 1,
-          minHeight: 72,
-          resize: "none",
-          border: "none",
+          minHeight: 76,
           borderRadius: 12,
           background: theme.inputBg,
-          color: theme.text,
-          fontSize: 12.5,
-          lineHeight: 1.5,
-          fontFamily: "inherit",
           padding: "9px 10px",
-          outline: "none",
+          display: "flex",
+          flexDirection: "column",
+          gap: 8,
+          overflowY: "auto",
         }}
-      />
-
-      {(note.images?.length ?? 0) > 0 && (
-        <div
+      >
+        <textarea
           className="milk-scroll"
-          style={{
-            display: "flex",
-            gap: 6,
-            overflowX: "auto",
-            paddingBottom: 2,
-          }}
-        >
-          {(note.images ?? []).map((src, idx) => (
-            <div
-              key={`${idx}-${src.slice(0, 24)}`}
-              style={{
-                position: "relative",
-                flexShrink: 0,
-                width: 68,
-                height: 54,
-                borderRadius: 9,
-                overflow: "hidden",
-                border: "1px solid rgba(255,255,255,0.28)",
-              }}
-            >
-              <img
-                src={src}
-                alt={`Note attachment ${idx + 1}`}
-                style={{ width: "100%", height: "100%", objectFit: "cover" }}
-              />
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdate(note.id, {
-                    images: (note.images ?? []).filter((_, i) => i !== idx),
-                  })
+          value={note.content}
+          placeholder="Write something (Ctrl+V to paste images)..."
+          onChange={(e) => onUpdate(note.id, { content: e.target.value })}
+          onPaste={(e) => {
+            const files = e.clipboardData?.files;
+            if (files && files.length > 0) {
+              void extractImagesFromClipboardOrFiles(files).then((imgs) => {
+                if (imgs.length > 0) {
+                  onUpdate(note.id, { images: [...(note.images ?? []), ...imgs] });
                 }
-                title="Remove image"
+              });
+            }
+          }}
+          style={{
+            flex: (note.images?.length ?? 0) > 0 ? "0 0 auto" : 1,
+            minHeight: (note.images?.length ?? 0) > 0 ? 48 : 68,
+            width: "100%",
+            resize: "none",
+            border: "none",
+            background: "transparent",
+            color: theme.text,
+            fontSize: 12.5,
+            lineHeight: 1.5,
+            fontFamily: "inherit",
+            padding: 0,
+            outline: "none",
+          }}
+        />
+
+        {(note.images?.length ?? 0) > 0 && (
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns:
+                (note.images?.length ?? 0) === 1
+                  ? "minmax(0, 1fr)"
+                  : "repeat(auto-fill, minmax(76px, 1fr))",
+              gap: 6,
+            }}
+          >
+            {(note.images ?? []).map((src, idx) => (
+              <div
+                key={`${idx}-${src.slice(0, 24)}`}
                 style={{
-                  position: "absolute",
-                  top: 3,
-                  right: 3,
-                  width: 16,
-                  height: 16,
-                  borderRadius: 999,
-                  border: "none",
-                  background: "rgba(0,0,0,0.68)",
-                  color: "#ffffff",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  cursor: "pointer",
-                  padding: 0,
+                  position: "relative",
+                  width: "100%",
+                  height: (note.images?.length ?? 0) === 1 ? 92 : 62,
+                  borderRadius: 9,
+                  overflow: "hidden",
+                  border: "1px solid rgba(0,0,0,0.12)",
                 }}
               >
-                <X size={10} />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
+                <img
+                  src={src}
+                  alt={`Note attachment ${idx + 1}`}
+                  style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdate(note.id, {
+                      images: (note.images ?? []).filter((_, i) => i !== idx),
+                    })
+                  }
+                  title="Remove image"
+                  style={{
+                    position: "absolute",
+                    top: 3,
+                    right: 3,
+                    width: 16,
+                    height: 16,
+                    borderRadius: 999,
+                    border: "none",
+                    background: "rgba(0,0,0,0.68)",
+                    color: "#ffffff",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: "pointer",
+                    padding: 0,
+                  }}
+                >
+                  <X size={10} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {/* Corner Resize Handle */}
       <div

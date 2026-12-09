@@ -856,7 +856,8 @@ pub fn resample_mono_to_16k(input: &[f32], src_rate: u32) -> Vec<f32> {
     out
 }
 
-/// Normalizes captured speech buffer smoothly so quiet headset/Bluetooth mics stay legible.
+/// Ensures sub-floor static is never boosted 9x into false Whisper input,
+/// while scaling clear headset/Bluetooth mics smoothly.
 pub fn normalize_speech_pcm16(samples: &[i16]) -> Vec<i16> {
     if samples.is_empty() {
         return Vec::new();
@@ -866,11 +867,11 @@ pub fn normalize_speech_pcm16(samples: &[i16]) -> Vec<i16> {
         .map(|s| (*s as i32).abs())
         .max()
         .unwrap_or(0) as f32;
-    if max_abs < 80.0 {
+    if max_abs < 350.0 {
         return samples.to_vec();
     }
-    let target_peak = 23_500.0f32;
-    let gain = (target_peak / max_abs).clamp(1.0, 9.0);
+    let target_peak = 22_000.0f32;
+    let gain = (target_peak / max_abs).clamp(1.0, 6.0);
     samples
         .iter()
         .map(|&s| {
@@ -878,6 +879,97 @@ pub fn normalize_speech_pcm16(samples: &[i16]) -> Vec<i16> {
             scaled.round().clamp(-32767.0, 32767.0) as i16
         })
         .collect()
+}
+
+/// Checks raw pre-normalized PCM buffer for sustained real vocal frames so fan static / hum
+/// or single electrical clicks never trigger STT uploads or Whisper silence hallucinations.
+pub fn has_plausible_speech_pcm(samples: &[i16], ambient_rms: f32) -> bool {
+    if samples.len() < FRAME_SAMPLES * 6 {
+        return false;
+    }
+    let frame_thresh = ambient_rms.max(0.012).mul_add(2.4, 0.0) ;
+    let min_frame_rms = frame_thresh.max(0.016);
+    let mut active_frames = 0usize;
+    let mut peak_abs = 0i32;
+
+    for chunk in samples.chunks_exact(FRAME_SAMPLES) {
+        let mut sum_sq = 0.0f32;
+        for &s in chunk {
+            let a = (s as i32).abs();
+            if a > peak_abs {
+                peak_abs = a;
+            }
+            let norm = (s as f32) / 32768.0;
+            sum_sq += norm * norm;
+        }
+        let rms = (sum_sq / (FRAME_SAMPLES as f32)).sqrt();
+        if rms >= min_frame_rms {
+            active_frames += 1;
+        }
+    }
+    active_frames >= 6 && peak_abs >= 650
+}
+
+/// Detects common Whisper / noise hallucination loops (repeated tokens, multilingual static leakage,
+/// or YouTube filler phrases) produced on silent or static clips.
+pub fn is_whisper_hallucination(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    // Non-ASCII diacritics / CJK / Cyrillic leakage in English command mode when ambient static plays
+    if trimmed.chars().any(|c| !c.is_ascii() && !matches!(c, '’' | '‘' | '“' | '”' | '—' | '–' | '·')) {
+        return true;
+    }
+    let lower = trimmed.to_lowercase();
+    for spam in [
+        "thank you for watching",
+        "thanks for watching",
+        "please subscribe",
+        "like and subscribe",
+        "amara.org",
+        "mix with a little oil",
+        "subtitles by",
+        "transcribed by",
+    ] {
+        if lower.contains(spam) {
+            return true;
+        }
+    }
+
+    let words: Vec<String> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '\'')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect();
+    if words.is_empty() {
+        return true;
+    }
+
+    // Check 3+ consecutive identical tokens (e.g. "Qwen, Qwen, Qwen" or "Nuk, Nuk, Nuk")
+    let mut streak = 1usize;
+    for pair in words.windows(2) {
+        if pair[0] == pair[1] {
+            streak += 1;
+            if streak >= 3 {
+                return true;
+            }
+        } else {
+            streak = 1;
+        }
+    }
+
+    // Check severely low lexical variety on medium/long hallucinated bursts
+    if words.len() >= 8 {
+        let mut uniq = std::collections::HashSet::new();
+        for w in &words {
+            uniq.insert(w.as_str());
+        }
+        if (uniq.len() as f32) / (words.len() as f32) < 0.45 {
+            return true;
+        }
+    }
+    false
 }
 
 /// Returns `(wake_matched, command_remainder)` supporting both exact wake words
@@ -1559,7 +1651,6 @@ fn try_groq_whisper_transcribe(
     base_url: &str,
     api_key: &str,
     stt_model: &str,
-    vocab_hint: &str,
     wav_bytes: &[u8],
 ) -> Result<String, String> {
     let model = if stt_model.trim().is_empty() {
@@ -1568,16 +1659,47 @@ fn try_groq_whisper_transcribe(
         stt_model.trim()
     };
     let endpoint = format!("{}/audio/transcriptions", base_url.trim_end_matches('/'));
+    // Deliberately omit custom prompt keywords ("Milky/Ollama/Qwen") so Whisper never echoes
+    // prompt words on low-SNR silence, and request verbose_json for no_speech_prob gating.
     let envelope = serde_json::json!({
         "endpoint": endpoint,
         "apiKey": api_key.trim(),
         "multipartWavBase64": BASE64.encode(wav_bytes),
         "model": model,
-        "prompt": vocab_hint,
         "language": "en",
+        "responseFormat": "verbose_json",
     })
     .to_string();
     let json = crate::assistant::run_windows_https_json(&envelope)?;
+    if let Some(segs) = json.get("segments").and_then(|s| s.as_array()) {
+        if !segs.is_empty() {
+            let mut kept = Vec::new();
+            for seg in segs {
+                let no_speech = seg
+                    .get("no_speech_prob")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let comp = seg
+                    .get("compression_ratio")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(1.0);
+                let logprob = seg
+                    .get("avg_logprob")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(-0.3);
+                if no_speech > 0.50 || comp > 2.2 || logprob < -1.05 {
+                    continue;
+                }
+                if let Some(txt) = seg.get("text").and_then(|v| v.as_str()) {
+                    let clean = txt.trim();
+                    if !clean.is_empty() {
+                        kept.push(clean.to_string());
+                    }
+                }
+            }
+            return Ok(kept.join(" ").trim().to_string());
+        }
+    }
     Ok(json
         .get("text")
         .and_then(|v| v.as_str())
@@ -1615,7 +1737,12 @@ fn transcribe_and_dispatch(
     cfg: &VoiceListenerConfig,
     from_ptt: bool,
     from_armed: bool,
+    ambient_rms: f32,
 ) {
+    if !from_ptt && !has_plausible_speech_pcm(&samples, ambient_rms) {
+        return;
+    }
+
     let normalized = normalize_speech_pcm16(&samples);
     let wav_bytes = if normalized.is_empty() {
         encode_wav_pcm16(&normalized, TARGET_SAMPLE_RATE)
@@ -1646,12 +1773,6 @@ fn transcribe_and_dispatch(
         },
     );
 
-    let vocab_hint = if cfg.personal_vocabulary.is_empty() {
-        format!("{}, dot", cfg.wake_word)
-    } else {
-        format!("{}, dot, {}", cfg.wake_word, cfg.personal_vocabulary.join(", "))
-    };
-
     let mut online_stt_attempted = false;
     let groq_result = if cfg.ai_engine_mode == "online" && !cfg.groq_api_key.trim().is_empty() {
         online_stt_attempted = true;
@@ -1659,7 +1780,6 @@ fn transcribe_and_dispatch(
             &cfg.groq_base_url,
             &cfg.groq_api_key,
             &cfg.groq_stt_model,
-            &vocab_hint,
             &wav_bytes,
         ))
     } else {
@@ -1667,7 +1787,7 @@ fn transcribe_and_dispatch(
     };
 
     let (raw_text, engine, conf) = if let Some(Ok(txt)) = groq_result.as_ref() {
-        if !txt.trim().is_empty() {
+        if !txt.trim().is_empty() && !is_whisper_hallucination(txt) {
             let stt_name = if cfg.groq_stt_model.trim().is_empty() {
                 "whisper-large-v3-turbo"
             } else {
@@ -1690,10 +1810,13 @@ fn transcribe_and_dispatch(
         }
         if let Some(sidecar_txt) = try_sidecar_transcribe_bytes(
             &cfg.voice_sidecar_url,
-            &vocab_hint,
+            "",
             &cfg.ears_model,
             &wav_bytes,
         ) {
+            if is_whisper_hallucination(&sidecar_txt) {
+                return;
+            }
             (sidecar_txt, format!("Whisper ({})", cfg.ears_model), 0.92)
         } else {
             let spawned_sidecar = ensure_voice_sidecar_started(&cfg.voice_sidecar_url);
@@ -2137,6 +2260,7 @@ fn run_capture_worker(runtime: Arc<VoiceRuntime>, app: AppHandle) {
                             &cur_cfg,
                             true,
                             false,
+                            ambient_rms,
                         );
                     }
                     utt_buf.clear();
@@ -2183,7 +2307,7 @@ fn run_capture_worker(runtime: Arc<VoiceRuntime>, app: AppHandle) {
                         continue;
                     }
 
-                    let thresh = (ambient_rms * 2.35).clamp(0.0085, 0.09);
+                    let thresh = (ambient_rms * 3.15).clamp(0.016, 0.12);
                     let is_voiced = rms > thresh;
 
                     if ptt_now {
@@ -2193,11 +2317,11 @@ fn run_capture_worker(runtime: Arc<VoiceRuntime>, app: AppHandle) {
                         }
                     } else if !in_speech {
                         if !is_voiced {
-                            ambient_rms = (ambient_rms * 0.96 + rms * 0.04).clamp(0.002, 0.045);
+                            ambient_rms = (ambient_rms * 0.96 + rms * 0.04).clamp(0.004, 0.055);
                             onset_frames = 0;
                         } else {
                             onset_frames += 1;
-                            if onset_frames >= 2 {
+                            if onset_frames >= 4 {
                                 in_speech = true;
                                 onset_frames = 0;
                                 silence_frames = 0;
@@ -2234,6 +2358,7 @@ fn run_capture_worker(runtime: Arc<VoiceRuntime>, app: AppHandle) {
                                     &cur_cfg,
                                     false,
                                     armed_used,
+                                    ambient_rms,
                                 );
                             } else {
                                 utt_buf.clear();
@@ -2434,6 +2559,23 @@ mod tests {
         assert!(fixed.contains("MilkyShell"));
         assert!(fixed.contains("eClinicalWorks"));
         let _ = check_cpal_default_mic();
+    }
+
+    #[test]
+    fn rejects_silence_noise_and_whisper_hallucination_loops() {
+        let low_static = vec![120i16; 320 * 12];
+        assert!(!has_plausible_speech_pcm(&low_static, 0.008));
+
+        let real_voice: Vec<i16> = (0..(320 * 10))
+            .map(|i| (((i as f32) * 0.25).sin() * 4500.0) as i16)
+            .collect();
+        assert!(has_plausible_speech_pcm(&real_voice, 0.008));
+
+        assert!(is_whisper_hallucination(
+            "Ollama, Qwen, Qwen, Qwen, Qwen, Qwen. Mix with a little oil"
+        ));
+        assert!(is_whisper_hallucination("S. I če? Nuk, Nuk, Nuk, Nuk"));
+        assert!(!is_whisper_hallucination("Wake up Milky create a note skip dot"));
     }
 
     #[test]
