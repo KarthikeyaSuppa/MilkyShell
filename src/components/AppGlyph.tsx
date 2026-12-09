@@ -40,6 +40,8 @@ export function AppGlyph({
         style={{
           width: size,
           height: size,
+          display: "block",
+          flexShrink: 0,
           objectFit: "contain",
           borderRadius: Math.max(4, Math.round(size * 0.2)),
           pointerEvents: "none",
@@ -81,14 +83,14 @@ export function AppGlyph({
   if (hint.includes("scissors") || hint.includes("snip") || hint.includes("screenclip")) {
     return <Scissors size={iconSize} />;
   }
-  if (hint.includes("settings")) {
-    return <Settings size={iconSize} />;
+  if (hint.includes("settings") || hint.includes("systemsettings") || hint.includes("immersivecontrolpanel")) {
+    return <Settings size={iconSize} color="#60cdff" />;
   }
   if (hint.includes("palette") || hint.includes("paint")) {
-    return <Palette size={iconSize} />;
+    return <Palette size={iconSize} color="#f472b6" />;
   }
   if (hint.includes("sliders") || hint.includes("control")) {
-    return <SlidersHorizontal size={iconSize} />;
+    return <SlidersHorizontal size={iconSize} color="#93c5fd" />;
   }
 
   return <AppWindow size={iconSize} />;

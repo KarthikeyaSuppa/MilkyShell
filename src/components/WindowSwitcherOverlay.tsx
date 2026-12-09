@@ -85,13 +85,14 @@ export function WindowSwitcherOverlay({
         className="glossy-panel-dark specular-sheen"
         style={{
           pointerEvents: "auto",
-          width: "min(760px, 90vw)",
-          maxHeight: "64vh",
-          borderRadius: 26,
-          padding: 18,
+          width: "clamp(500px, 72vw, 960px)",
+          maxWidth: "94vw",
+          maxHeight: "min(78vh, 680px)",
+          borderRadius: "clamp(18px, 2vw, 26px)",
+          padding: "clamp(14px, 1.5vw, 20px)",
           display: "flex",
           flexDirection: "column",
-          gap: 14,
+          gap: "clamp(10px, 1.2vh, 14px)",
         }}
       >
       {/* Header */}
@@ -139,12 +140,14 @@ export function WindowSwitcherOverlay({
         className="milk-scroll"
         style={{
           flex: 1,
-          minHeight: 112,
+          minHeight: 120,
           overflowY: "auto",
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fill, minmax(168px, 1fr))",
-          gap: 10,
+          gridTemplateColumns:
+            "repeat(auto-fill, minmax(clamp(148px, 15.5vw, 210px), 1fr))",
+          gap: "clamp(8px, 0.9vw, 12px)",
           paddingRight: 2,
+          alignContent: "start",
         }}
       >
         {windows.length === 0 ? (
@@ -205,9 +208,9 @@ export function WindowSwitcherOverlay({
                 >
                   <div
                     style={{
-                      width: 34,
-                      height: 34,
-                      borderRadius: 10,
+                      width: 38,
+                      height: 38,
+                      borderRadius: 11,
                       background: "rgba(255,255,255,0.12)",
                       display: "flex",
                       alignItems: "center",
@@ -220,7 +223,7 @@ export function WindowSwitcherOverlay({
                       target={win.exePath || win.processName}
                       iconDataUrl={win.iconDataUrl}
                       fallbackIcon={win.processName}
-                      size={22}
+                      size={24}
                     />
                   </div>
                   <span

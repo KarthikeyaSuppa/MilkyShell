@@ -72,7 +72,7 @@ Designed specifically for **NVIDIA GeForce RTX 3050 Laptop GPU (4 GB VRAM)**, **
 
 ---
 
-## 4. Release Milestones (`v2.0` -> `v2.1`)
+## 4. Release Milestones (`v2.0` -> `v3.0`)
 
 - **Version 2.0 (`feat/local-llm-assistant`):**
   - Personalized Wake Word (`"Wake up Milky"` recommended default + `"Wake up Daddy"` switchable option + prefix stripper + `/wake/config` Python sidecar hook)
@@ -80,3 +80,5 @@ Designed specifically for **NVIDIA GeForce RTX 3050 Laptop GPU (4 GB VRAM)**, **
   - Full **Sticky Notes CRUD** (`list_sticky_notes`, `create_sticky_note`, `update_sticky_note` for title/body/append/color/pin/popOut, `delete_sticky_note` gated by confirmation)
 - **Version 2.1 (`feat/v2.1-app-dock-pinning`):**
   - Open applications via allowlist + installed-app matching and **Pin / Unpin applications directly to the Bottom Dock** (`list_pinned_dock_apps`, `pin_app_to_bottom_dock`, `unpin_app_from_bottom_dock`) with automatic `.exe` icon extraction.
+- **Version 3.0 (`main`):**
+  - Local SQLite WAL + FTS5 (`db.rs`), Safe Layout Mode + Panic Hotkey + Fullscreen Freeze Guard (`guardrails.rs`), Hardware Auto-Detect & 4-slot Model Manager, Groq Cloud Hybrid Router + Playground + Regex Secret Scanner, `faster-whisper` (`base.en` `int8` CPU) sidecar auto-start, Quarantined Read-Only Gmail (`gmail.rs`), `DOG` 1x/2x sandboxed widget dock (`SmartwatchDockWidget.tsx`), Windows Notifications (`notifications.rs`), Sticky Note bottom image strip & right-click menus, and Win32 taskbar/Start/icon polish.

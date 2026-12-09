@@ -1,6 +1,6 @@
 [package]
 name = "milkyshell"
-version = "2.1.0"
+version = "3.0.0"
 description = "MilkyShell — Glossy Windows 11 Desktop Shell & Widget Environment"
 authors = ["Karthikeya"]
 edition = "2021"
@@ -14,9 +14,15 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 base64 = "0.22"
+cpal = "0.15"
+hound = "3.5"
+nvml-wrapper = "0.10"
 png = "0.18"
+regex = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sysinfo = "0.32"
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
@@ -25,16 +31,24 @@ walkdir = "2.5"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [
+  "ApplicationModel",
+  "Devices_Bluetooth",
+  "Devices_Enumeration",
   "Devices_Radios",
   "Foundation",
+  "Foundation_Collections",
   "Media_Control",
   "Networking_Connectivity",
+  "Networking_NetworkOperators",
   "Storage_Streams",
   "System_Power",
+  "UI_Notifications",
+  "UI_Notifications_Management",
   "Win32_Devices_Display",
   "Win32_Devices_FunctionDiscovery",
   "Win32_Foundation",
   "Win32_Graphics_Dwm",
+  "Win32_Graphics_Dxgi",
   "Win32_Graphics_Gdi",
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",
@@ -45,10 +59,12 @@ windows = { version = "0.61", features = [
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Power",
   "Win32_System_ProcessStatus",
+  "Win32_System_Registry",
   "Win32_System_Shutdown",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
   "Win32_System_Variant",
+  "Win32_UI_ColorSystem",
   "Win32_UI_Controls_Dialogs",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",

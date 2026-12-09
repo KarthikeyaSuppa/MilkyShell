@@ -170,11 +170,11 @@ export function GlossyCalendar({
       className="glossy-panel specular-sheen"
       style={{
         ...getGlassPanelStyle(bgOpacity, "light", isSelectedForTransparency),
-        borderRadius: 24,
-        padding: "14px 16px 13px",
+        borderRadius: "clamp(18px, 2vh, 24px)",
+        padding: "clamp(10px, 1.2vh, 14px) clamp(12px, 1.1vw, 16px)",
         display: "flex",
         flexDirection: "column",
-        gap: 10,
+        gap: "clamp(6px, 0.9vh, 10px)",
         overflow: "hidden",
         flexShrink: 0,
       }}
@@ -289,7 +289,7 @@ export function GlossyCalendar({
                 onClick={() => setSelectedDate(cell.date)}
                 style={{
                   position: "relative",
-                  height: 27,
+                  height: "clamp(22px, 2.7vh, 27px)",
                   borderRadius: 9,
                   border:
                     isToday && !isSelected

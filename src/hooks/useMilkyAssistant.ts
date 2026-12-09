@@ -28,7 +28,9 @@ import {
   saveAssistantStore,
   setVoicePtt,
   setVoiceTtsSpeaking,
+  speakAssistantReply,
   startOllamaService,
+  syncPttHotkey,
   unloadOllamaModels,
 } from "../lib/tauri";
 import {
@@ -84,7 +86,8 @@ export function useMilkyAssistant({
     errorMessage: null,
   });
   const [pttActive, setPttActive] = useState(false);
-  const [appVersion, setAppVersion] = useState("2.1.0");
+  const [lastHeardSpeech, setLastHeardSpeech] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState("3.0.0");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateStatusMsg, setUpdateStatusMsg] = useState<string | null>(null);
 
@@ -92,6 +95,7 @@ export function useMilkyAssistant({
   const shellStateRef = useRef(shellState);
   const runtimeRef = useRef(runtimeStatus);
   const sendPromptRef = useRef<((text: string) => Promise<void>) | null>(null);
+  const heardTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     storeRef.current = store;
@@ -170,7 +174,7 @@ export function useMilkyAssistant({
     async function init() {
       const [loaded, ver] = await Promise.all([
         getAssistantStore(),
-        getAppVersion().catch(() => "2.1.0"),
+        getAppVersion().catch(() => "3.0.0"),
       ]);
       if (cancelled) return;
       storeRef.current = loaded;
@@ -201,6 +205,7 @@ export function useMilkyAssistant({
     let unlistenPull: (() => void) | undefined;
     let unlistenVoiceLevel: (() => void) | undefined;
     let unlistenVoiceTranscript: (() => void) | undefined;
+    let unlistenPttHotkey: (() => void) | undefined;
 
     if (isTauriRuntime()) {
       void listen<{ turnId: string; delta: string }>(
@@ -252,14 +257,41 @@ export function useMilkyAssistant({
               deviceName: event.payload.deviceName,
               engine: event.payload.engine,
             }));
+            setLastHeardSpeech(null);
+            if (!runtimeRef.current?.ollamaRunning) {
+              setPullProgressLabel("Waking Ollama...");
+              void startOllamaService(storeRef.current.config.ollamaBaseUrl)
+                .then(() => refreshStatus())
+                .finally(() => setPullProgressLabel(null))
+                .catch(() => {});
+            }
+            return;
+          }
+          if (event.payload.kind === "heard" && event.payload.text.trim()) {
+            setLastHeardSpeech(event.payload.text.trim());
+            if (heardTimerRef.current) {
+              window.clearTimeout(heardTimerRef.current);
+            }
+            heardTimerRef.current = window.setTimeout(() => {
+              setLastHeardSpeech(null);
+            }, 8000);
             return;
           }
           if (event.payload.kind === "command" && event.payload.text.trim()) {
+            setLastHeardSpeech(null);
             void sendPromptRef.current?.(event.payload.text);
           }
         }
       ).then((fn) => {
         unlistenVoiceTranscript = fn;
+      });
+
+      void listen<boolean>("milkyshell:ptt-hotkey-state", (event) => {
+        if (!cancelled && typeof event.payload === "boolean") {
+          setPttActive(event.payload);
+        }
+      }).then((fn) => {
+        unlistenPttHotkey = fn;
       });
     }
 
@@ -271,26 +303,22 @@ export function useMilkyAssistant({
       unlistenPull?.();
       unlistenVoiceLevel?.();
       unlistenVoiceTranscript?.();
+      unlistenPttHotkey?.();
     };
   }, [refreshAudioDevices, refreshStatus]);
 
   const speakIfEnabled = useCallback((text: string, cfg: AssistantConfig) => {
     if (!cfg.speakReplies || !text.trim()) return;
-    void setVoiceTtsSpeaking(true);
-    const releaseSafety = globalThis.setTimeout(() => {
-      void setVoiceTtsSpeaking(false);
-    }, 8000);
-
-    if (runtimeRef.current?.sidecarRunning) {
-      void fetch(`${cfg.voiceSidecarUrl.replace(/\/$/, "")}/tts/speak`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: text.slice(0, 300) }),
-      })
+    if (isTauriRuntime()) {
+      void setVoiceTtsSpeaking(true).catch(() => {});
+      void speakAssistantReply(
+        cfg.voiceSidecarUrl,
+        text.slice(0, 320),
+        cfg.voiceModel || "windows-sapi"
+      )
         .catch(() => {})
         .finally(() => {
-          globalThis.clearTimeout(releaseSafety);
-          void setVoiceTtsSpeaking(false);
+          void setVoiceTtsSpeaking(false).catch(() => {});
         });
       return;
     }
@@ -299,22 +327,10 @@ export function useMilkyAssistant({
         globalThis.speechSynthesis.cancel();
         const utter = new SpeechSynthesisUtterance(text.slice(0, 260));
         utter.rate = 1.04;
-        utter.onend = () => {
-          globalThis.clearTimeout(releaseSafety);
-          void setVoiceTtsSpeaking(false);
-        };
-        utter.onerror = () => {
-          globalThis.clearTimeout(releaseSafety);
-          void setVoiceTtsSpeaking(false);
-        };
         globalThis.speechSynthesis.speak(utter);
       } catch {
-        globalThis.clearTimeout(releaseSafety);
-        void setVoiceTtsSpeaking(false);
+        // ignore
       }
-    } else {
-      globalThis.clearTimeout(releaseSafety);
-      void setVoiceTtsSpeaking(false);
     }
   }, []);
 
@@ -333,9 +349,23 @@ export function useMilkyAssistant({
         patch.wakeEnabled !== undefined ||
         patch.audioInputDeviceId !== undefined ||
         patch.micGain !== undefined ||
-        patch.voiceSidecarUrl !== undefined
+        patch.voiceSidecarUrl !== undefined ||
+        patch.personalVocabulary !== undefined ||
+        patch.earsModel !== undefined ||
+        patch.voiceModel !== undefined
       ) {
         void configureVoiceListener(next.config);
+      }
+      if (
+        patch.pttHotkey !== undefined ||
+        patch.pttBehavior !== undefined ||
+        patch.allowFullscreenPttPill !== undefined
+      ) {
+        void syncPttHotkey(
+          next.config.pttHotkey || "Ctrl+Alt+Space",
+          next.config.pttBehavior || "hold",
+          Boolean(next.config.allowFullscreenPttPill)
+        );
       }
       if (
         (patch.wakeWord !== undefined || patch.wakeEnabled !== undefined) &&
@@ -644,7 +674,29 @@ export function useMilkyAssistant({
       const baseMessages = [...storeRef.current.messages, userMsg];
       persistStore({ ...storeRef.current, messages: baseMessages });
 
-      if (!isOnline) {
+      let modelOnline = isOnline;
+      if (!modelOnline) {
+        setIsBusy(true);
+        setPullProgressLabel("Starting Ollama...");
+        try {
+          const started = await startOllamaService(cfg.ollamaBaseUrl);
+          if (started) {
+            const nextStatus = await getAssistantRuntimeStatus(cfg).catch(() => null);
+            if (nextStatus) {
+              runtimeRef.current = nextStatus;
+              setRuntimeStatus(nextStatus);
+              modelOnline = nextStatus.ollamaRunning;
+            }
+          }
+        } catch {
+          // handled below
+        } finally {
+          setPullProgressLabel(null);
+        }
+      }
+
+      if (!modelOnline) {
+        setIsBusy(false);
         const offlineMsg: ChatMessageEntry = {
           id: `msg-a-${Date.now()}`,
           role: "assistant",
@@ -1058,6 +1110,8 @@ export function useMilkyAssistant({
     audioDevices,
     voiceTelemetry,
     pttActive,
+    lastHeardSpeech,
+    clearLastHeardSpeech: () => setLastHeardSpeech(null),
     appVersion,
     updateInfo,
     updateStatusMsg,

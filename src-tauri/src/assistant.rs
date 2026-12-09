@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
@@ -17,9 +17,7 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[cfg(target_os = "windows")]
-use windows::Win32::System::SystemInformation::{
-    GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
-};
+use windows::Win32::System::SystemInformation::GetTickCount64;
 
 fn default_wake_word() -> String {
     "Wake up Milky".to_string()
@@ -35,6 +33,71 @@ fn default_audio_input_id() -> String {
 
 fn default_mic_gain() -> f32 {
     1.5
+}
+
+fn default_model_preset() -> String {
+    "balanced-4gb".to_string()
+}
+
+fn default_ears_model() -> String {
+    "faster-whisper-base-cpu".to_string()
+}
+
+fn default_voice_model() -> String {
+    "windows-sapi".to_string()
+}
+
+fn default_widget_coder_model() -> String {
+    "llama-3.3-70b-versatile".to_string()
+}
+
+fn default_temperature() -> f32 {
+    0.2
+}
+
+fn default_top_p() -> f32 {
+    0.9
+}
+
+fn default_max_tokens() -> u32 {
+    4096
+}
+
+fn default_ptt_hotkey() -> String {
+    "Ctrl+Alt+Space".to_string()
+}
+
+fn default_ptt_behavior() -> String {
+    "hold".to_string()
+}
+
+fn default_groq_endpoint() -> String {
+    "https://api.groq.com/openai/v1".to_string()
+}
+
+fn default_coder_provider() -> String {
+    "groq".to_string()
+}
+
+fn default_coder_base_url() -> String {
+    "https://generativelanguage.googleapis.com/v1beta/openai".to_string()
+}
+
+fn default_personal_vocabulary() -> Vec<String> {
+    vec![
+        "MilkyShell".to_string(),
+        "MilkyWatch".to_string(),
+        "Milky".to_string(),
+        "Ollama".to_string(),
+        "Qwen".to_string(),
+    ]
+}
+
+fn default_allowlisted_directories() -> Vec<String> {
+    crate::guardrails::default_allowlisted_search_roots()
+        .into_iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +125,46 @@ pub struct AssistantConfig {
     #[serde(default)]
     pub confirm_overrides: HashMap<String, bool>,
     pub custom_system_prompt: String,
+    #[serde(default = "default_model_preset")]
+    pub model_preset: String,
+    #[serde(default = "default_ears_model")]
+    pub ears_model: String,
+    #[serde(default = "default_voice_model")]
+    pub voice_model: String,
+    #[serde(default = "default_widget_coder_model")]
+    pub widget_coder_model: String,
+    #[serde(default = "default_temperature")]
+    pub temperature: f32,
+    #[serde(default = "default_top_p")]
+    pub top_p: f32,
+    #[serde(default = "default_max_tokens")]
+    pub max_tokens: u32,
+    #[serde(default = "default_ptt_hotkey")]
+    pub ptt_hotkey: String,
+    #[serde(default = "default_ptt_behavior")]
+    pub ptt_behavior: String,
+    #[serde(default)]
+    pub allow_fullscreen_ptt_pill: bool,
+    #[serde(default = "default_personal_vocabulary")]
+    pub personal_vocabulary: Vec<String>,
+    #[serde(default = "default_allowlisted_directories")]
+    pub allowlisted_directories: Vec<String>,
+    #[serde(default = "default_groq_endpoint")]
+    pub groq_base_url: String,
+    #[serde(default)]
+    pub groq_api_key: String,
+    #[serde(default = "default_coder_provider")]
+    pub coder_provider: String, // "groq" | "gemini" | "openrouter" | "cerebras" | "mistral" | "local-ollama" | "custom"
+    #[serde(default = "default_coder_base_url")]
+    pub coder_base_url: String,
+    #[serde(default)]
+    pub coder_api_key: String,
+    #[serde(default)]
+    pub gmail_client_id: String,
+    #[serde(default)]
+    pub gmail_access_token: String,
+    #[serde(default)]
+    pub gmail_refresh_token: String,
 }
 
 impl Default for AssistantConfig {
@@ -104,6 +207,26 @@ impl Default for AssistantConfig {
             custom_system_prompt:
                 "You are MilkyWatch AI inside MilkyShell (Windows 11). Be ultra-concise (smartwatch style). Use tool calling directly when the user asks to inspect or control the desktop or MilkyShell widgets."
                     .to_string(),
+            model_preset: default_model_preset(),
+            ears_model: default_ears_model(),
+            voice_model: default_voice_model(),
+            widget_coder_model: default_widget_coder_model(),
+            temperature: default_temperature(),
+            top_p: default_top_p(),
+            max_tokens: default_max_tokens(),
+            ptt_hotkey: default_ptt_hotkey(),
+            ptt_behavior: default_ptt_behavior(),
+            allow_fullscreen_ptt_pill: false,
+            personal_vocabulary: default_personal_vocabulary(),
+            allowlisted_directories: default_allowlisted_directories(),
+            groq_base_url: default_groq_endpoint(),
+            groq_api_key: String::new(),
+            coder_provider: default_coder_provider(),
+            coder_base_url: default_coder_base_url(),
+            coder_api_key: String::new(),
+            gmail_client_id: String::new(),
+            gmail_access_token: String::new(),
+            gmail_refresh_token: String::new(),
         }
     }
 }
@@ -275,51 +398,16 @@ fn assistant_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn store_file_path() -> Result<PathBuf, String> {
-    Ok(assistant_dir()?.join("assistant_store.json"))
-}
-
-fn audit_jsonl_path() -> Result<PathBuf, String> {
-    Ok(assistant_dir()?.join("assistant_audit.jsonl"))
-}
-
 pub fn load_assistant_store() -> Result<AssistantStore, String> {
-    let path = store_file_path()?;
-    if !path.exists() {
-        let store = AssistantStore::default();
-        let serialized = serde_json::to_string_pretty(&store)
-            .map_err(|e| format!("Failed serializing default assistant store: {e}"))?;
-        let _ = fs::write(&path, serialized);
-        return Ok(store);
-    }
-    let raw = fs::read_to_string(&path).map_err(|e| format!("Failed reading store: {e}"))?;
-    Ok(serde_json::from_str::<AssistantStore>(&raw).unwrap_or_default())
+    crate::db::load_assistant_store_db()
 }
 
-pub fn save_assistant_store(mut store: AssistantStore) -> Result<(), String> {
-    if store.messages.len() > 120 {
-        let drain_count = store.messages.len() - 120;
-        store.messages.drain(..drain_count);
-    }
-    if store.tool_logs.len() > 300 {
-        store.tool_logs.truncate(300);
-    }
-    let path = store_file_path()?;
-    let serialized = serde_json::to_string_pretty(&store)
-        .map_err(|e| format!("Failed serializing assistant store: {e}"))?;
-    fs::write(&path, serialized).map_err(|e| format!("Failed saving assistant store: {e}"))
+pub fn save_assistant_store(store: AssistantStore) -> Result<(), String> {
+    crate::db::save_assistant_store_db(&store)
 }
 
 pub fn append_tool_audit_log(entry: ToolCallAuditEntry) -> Result<(), String> {
-    let path = audit_jsonl_path()?;
-    let line =
-        serde_json::to_string(&entry).map_err(|e| format!("Failed encoding audit row: {e}"))?;
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(|e| format!("Failed opening audit log: {e}"))?;
-    writeln!(file, "{line}").map_err(|e| format!("Failed appending audit log: {e}"))
+    crate::db::append_audit_log_db(&entry)
 }
 
 fn normalize_target_token(target: &str) -> String {
@@ -340,9 +428,18 @@ fn normalize_target_token(target: &str) -> String {
     trimmed
 }
 
-fn contains_shell_injection(raw: &str) -> bool {
-    let lower = raw.to_lowercase();
-    lower.contains("runas")
+fn contains_red_blocked_operation(tool_name: &str, raw_args: &str) -> Option<&'static str> {
+    let lower_tool = tool_name.trim().to_lowercase();
+    if matches!(
+        lower_tool.as_str(),
+        "run_powershell" | "run_cmd" | "exec_shell" | "run_admin" | "read_cookies" | "modify_system_file"
+    ) {
+        return Some("Hard-blocked tool category (arbitrary shell / admin / system file access)");
+    }
+
+    let lower = raw_args.to_lowercase();
+    let norm = lower.replace("\\\\", "/").replace('\\', "/");
+    if lower.contains("runas")
         || lower.contains("format ")
         || lower.contains("diskpart")
         || lower.contains("&&")
@@ -350,20 +447,45 @@ fn contains_shell_injection(raw: &str) -> bool {
         || lower.contains(';')
         || lower.contains("$(")
         || lower.contains('`')
+        || lower.contains("powershell")
+        || lower.contains("pwsh")
+        || lower.contains("schtasks")
+    {
+        return Some("Hard-blocked shell operator, PowerShell, or privilege escalation argument");
+    }
+
+    let is_app_launch = matches!(
+        lower_tool.as_str(),
+        "open_app" | "pin_app_to_bottom_dock" | "unpin_app_from_bottom_dock"
+    );
+    if norm.contains(".ssh")
+        || norm.contains("id_rsa")
+        || norm.contains("id_ed25519")
+        || norm.contains("/.env")
+        || norm.contains(".env\"")
+        || norm.ends_with(".env")
+        || norm.contains("login data")
+        || norm.contains("cookies")
+        || norm.contains("prefetch")
+        || (!is_app_launch && (norm.contains("c:/windows/system32") || norm.contains("/windows/temp")))
+    {
+        return Some("Hard-blocked sensitive path (.ssh, .env, browser cookies, or Windows system files)");
+    }
+    None
 }
 
-/// Pure 3-tier Safety Gate classifier (Phase 4) executed BEFORE any tool runs.
+/// Pure 3-tier Safety Gate classifier executed strictly in Rust BEFORE any tool runs.
 pub fn classify_tool_call(
     tool_name: &str,
     args: &serde_json::Value,
     config: &AssistantConfig,
 ) -> SafetyGateDecision {
     let raw_args = args.to_string();
-    if contains_shell_injection(&raw_args) {
+    if let Some(reason) = contains_red_blocked_operation(tool_name, &raw_args) {
         return SafetyGateDecision {
             risk_tier: "confirm_required".to_string(),
             decision: "block".to_string(),
-            reason: "Blocked suspicious shell operators or elevation arguments".to_string(),
+            reason: reason.to_string(),
         };
     }
 
@@ -386,10 +508,16 @@ pub fn classify_tool_call(
         | "list_web_shortcuts"
         | "list_background_processes"
         | "list_installed_apps"
-        | "list_pinned_dock_apps" => SafetyGateDecision {
+        | "list_pinned_dock_apps"
+        | "list_space_docks"
+        | "list_widget_layouts"
+        | "list_windows_notifications"
+        | "safe_search_files"
+        | "widget_storage_read"
+        | "list_gmail_messages" => SafetyGateDecision {
             risk_tier: "safe_read".to_string(),
             decision: "allow".to_string(),
-            reason: "Read-only inspection tool".to_string(),
+            reason: "Green Auto-Run: read-only inspection tool".to_string(),
         },
 
         "close_window"
@@ -399,10 +527,13 @@ pub fn classify_tool_call(
         | "toggle_bluetooth"
         | "delete_sticky_note"
         | "delete_calendar_reminder"
-        | "unpin_app_from_bottom_dock" => SafetyGateDecision {
+        | "unpin_app_from_bottom_dock"
+        | "save_generated_widget"
+        | "send_email"
+        | "modify_email" => SafetyGateDecision {
             risk_tier: "confirm_required".to_string(),
             decision: "confirm".to_string(),
-            reason: format!("Action '{tool_name}' changes system/data state destructively"),
+            reason: format!("Yellow Gate: action '{tool_name}' requires explicit Yes/No modal approval"),
         },
 
         "open_app" | "pin_app_to_bottom_dock" => {
@@ -448,7 +579,7 @@ pub fn classify_tool_call(
                 SafetyGateDecision {
                     risk_tier: "safe_action".to_string(),
                     decision: "allow".to_string(),
-                    reason: "Safe desktop/MilkyShell UI control".to_string(),
+                    reason: "Green Auto-Run: safe desktop/MilkyShell UI control".to_string(),
                 }
             }
         }
@@ -503,33 +634,29 @@ fn read_nvidia_gpu_cached() -> Option<(String, u64, u64, u64, u32)> {
 }
 
 pub fn read_hardware_vitals() -> HardwareVitals {
+    let profile = crate::guardrails::detect_hardware_profile();
     #[cfg(target_os = "windows")]
-    let (ram_total_mb, ram_used_mb, ram_free_mb, uptime_mins) = unsafe {
-        let mut mem = MEMORYSTATUSEX {
-            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
-            ..Default::default()
-        };
-        if GlobalMemoryStatusEx(&mut mem).is_ok() {
-            let total = (mem.ullTotalPhys / (1024 * 1024)) as u64;
-            let free = (mem.ullAvailPhys / (1024 * 1024)) as u64;
-            let used = total.saturating_sub(free);
-            let up = GetTickCount64() / 60_000;
-            (total, used, free, up)
-        } else {
-            (0, 0, 0, 0)
-        }
-    };
-
+    let uptime_mins = unsafe { GetTickCount64() / 60_000 };
     #[cfg(not(target_os = "windows"))]
-    let (ram_total_mb, ram_used_mb, ram_free_mb, uptime_mins) = (16384, 8192, 8192, 60);
+    let uptime_mins = 60;
 
     let (gpu_name, vram_total_mb, vram_used_mb, vram_free_mb, gpu_util_pct) =
-        read_nvidia_gpu_cached().unwrap_or_else(|| ("Unavailable".to_string(), 0, 0, 0, 0));
+        if profile.detection_backend == "nvml" || profile.vram_total_mb > 0 {
+            (
+                profile.gpu_name,
+                profile.vram_total_mb,
+                profile.vram_used_mb,
+                profile.vram_free_mb,
+                profile.gpu_util_pct,
+            )
+        } else {
+            read_nvidia_gpu_cached().unwrap_or((profile.gpu_name, 0, 0, 0, 0))
+        };
 
     HardwareVitals {
-        ram_total_mb,
-        ram_used_mb,
-        ram_free_mb,
+        ram_total_mb: profile.ram_total_mb,
+        ram_used_mb: profile.ram_used_mb,
+        ram_free_mb: profile.ram_free_mb,
         gpu_name,
         vram_total_mb,
         vram_used_mb,
@@ -1150,6 +1277,7 @@ pub fn run_ollama_chat_turn(
     tools_schema: Vec<serde_json::Value>,
     system_context: String,
     turn_id: String,
+    quarantine_no_tools: bool,
 ) -> Result<OllamaTurnResponse, String> {
     let started = Instant::now();
     let is_gaming = config.mode == "gaming";
@@ -1157,6 +1285,12 @@ pub fn run_ollama_chat_turn(
         config.gaming_cpu_model.clone()
     } else {
         config.active_model.clone()
+    };
+
+    let effective_tools: Vec<serde_json::Value> = if quarantine_no_tools {
+        Vec::new()
+    } else {
+        tools_schema
     };
 
     let mut messages_json = Vec::with_capacity(history.len() + 1);
@@ -1169,17 +1303,21 @@ pub fn run_ollama_chat_turn(
             "role": m.role,
             "content": m.content
         });
-        if let Some(tcalls) = m.tool_calls {
-            obj["tool_calls"] = serde_json::Value::Array(tcalls);
-        }
-        if let Some(tname) = m.tool_name {
-            obj["tool_name"] = serde_json::Value::String(tname);
+        if !quarantine_no_tools {
+            if let Some(tcalls) = m.tool_calls {
+                obj["tool_calls"] = serde_json::Value::Array(tcalls);
+            }
+            if let Some(tname) = m.tool_name {
+                obj["tool_name"] = serde_json::Value::String(tname);
+            }
         }
         messages_json.push(obj);
     }
 
     let mut options = serde_json::json!({
-        "temperature": 0.2,
+        "temperature": config.temperature,
+        "top_p": config.top_p,
+        "num_predict": config.max_tokens,
         "num_ctx": 4096
     });
     if is_gaming {
@@ -1190,7 +1328,7 @@ pub fn run_ollama_chat_turn(
     let payload = serde_json::json!({
         "model": model,
         "messages": messages_json,
-        "tools": tools_schema,
+        "tools": effective_tools,
         "stream": true,
         "think": config.think_enabled,
         "keep_alive": keep_alive,
@@ -1248,10 +1386,12 @@ pub fn run_ollama_chat_turn(
                     );
                 }
 
-                if let Some(arr) = msg.get("tool_calls").and_then(|v| v.as_array()) {
-                    let parsed = parse_tool_calls_value(arr);
-                    if !parsed.is_empty() {
-                        tool_calls_acc.extend(parsed);
+                if !quarantine_no_tools {
+                    if let Some(arr) = msg.get("tool_calls").and_then(|v| v.as_array()) {
+                        let parsed = parse_tool_calls_value(arr);
+                        if !parsed.is_empty() {
+                            tool_calls_acc.extend(parsed);
+                        }
                     }
                 }
             }
@@ -1266,17 +1406,575 @@ pub fn run_ollama_chat_turn(
     }
 
     let (cleaned_content, inline_calls) = extract_inline_tool_calls(&content_acc);
-    if tool_calls_acc.is_empty() && !inline_calls.is_empty() {
+    if !quarantine_no_tools && tool_calls_acc.is_empty() && !inline_calls.is_empty() {
         tool_calls_acc = inline_calls;
     }
 
     Ok(OllamaTurnResponse {
         assistant_content: cleaned_content,
         thinking_content: thinking_acc,
-        tool_calls: tool_calls_acc,
+        tool_calls: if quarantine_no_tools { Vec::new() } else { tool_calls_acc },
         model_used: model,
         duration_ms: started.elapsed().as_millis() as u64,
         done_reason,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroqCoderResponse {
+    pub html_code: String,
+    pub raw_content: String,
+    pub model_used: String,
+    pub redacted_secrets_count: usize,
+    pub redacted_categories: Vec<String>,
+    pub used_fallback_local: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionTestResult {
+    pub ok: bool,
+    pub message: String,
+    pub models: Vec<String>,
+}
+
+/// Tests connectivity to Ollama (/api/tags) or an OpenAI-compatible / Groq endpoint.
+pub fn test_llm_connection(provider: &str, base_url: &str, model: &str, api_key: Option<&str>) -> ConnectionTestResult {
+    if provider == "ollama" {
+        match http_request_json(base_url, "GET", "/api/tags", None, Duration::from_secs(4)) {
+            Ok((200, body)) => {
+                let models: Vec<String> = serde_json::from_str::<serde_json::Value>(&body)
+                    .ok()
+                    .and_then(|v| v.get("models").and_then(|m| m.as_array()).cloned())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|m| m.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
+                    .collect();
+                let found = model.trim().is_empty() || models.iter().any(|m| m == model.trim());
+                ConnectionTestResult {
+                    ok: true,
+                    message: if found {
+                        format!("Connected to Ollama ({} models available).", models.len())
+                    } else {
+                        format!("Connected to Ollama, but '{model}' is not pulled yet.")
+                    },
+                    models,
+                }
+            }
+            Ok((code, body)) => ConnectionTestResult {
+                ok: false,
+                message: format!("Ollama HTTP {code}: {body}"),
+                models: vec![],
+            },
+            Err(e) => ConnectionTestResult {
+                ok: false,
+                message: format!("Connection failed: {e}"),
+                models: vec![],
+            },
+        }
+    } else {
+        let key = api_key.unwrap_or("").trim();
+        if key.is_empty() {
+            return ConnectionTestResult {
+                ok: false,
+                message: "Enter a Groq / OpenAI-compatible API key first.".to_string(),
+                models: vec![],
+            };
+        }
+        let payload = serde_json::json!({
+            "endpoint": format!("{}/models", base_url.trim_end_matches('/')),
+            "apiKey": key,
+            "method": "GET"
+        })
+        .to_string();
+        match run_windows_https_json(&payload) {
+            Ok(val) => {
+                let models: Vec<String> = val
+                    .get("data")
+                    .and_then(|d| d.as_array())
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|m| m.get("id").and_then(|id| id.as_str()).map(|s| s.to_string()))
+                    .collect();
+                ConnectionTestResult {
+                    ok: true,
+                    message: format!("Connected ({} remote models accessible).", models.len()),
+                    models,
+                }
+            }
+            Err(e) => ConnectionTestResult {
+                ok: false,
+                message: e,
+                models: vec![],
+            },
+        }
+    }
+}
+
+fn run_openai_compat_chat(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    temperature: f32,
+    top_p: f32,
+    max_tokens: u32,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<(String, Option<String>), String> {
+    let endpoint = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+    let body_json = serde_json::json!({
+        "model": model,
+        "temperature": temperature,
+        "top_p": top_p,
+        "max_tokens": max_tokens,
+        "messages": [
+            {
+                "role": "system",
+                "content": system_prompt
+            },
+            {
+                "role": "user",
+                "content": user_prompt
+            }
+        ]
+    })
+    .to_string();
+
+    let envelope = serde_json::json!({
+        "endpoint": endpoint,
+        "apiKey": api_key.trim(),
+        "method": "POST",
+        "bodyJson": body_json
+    })
+    .to_string();
+
+    let resp_val = run_windows_https_json(&envelope)?;
+    let raw_content = resp_val
+        .pointer("/choices/0/message/content")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let finish_reason = resp_val
+        .pointer("/choices/0/finish_reason")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    Ok((raw_content, finish_reason))
+}
+
+fn resolve_coder_route(config: &AssistantConfig) -> (&str, &str, bool) {
+    let provider = config.coder_provider.trim().to_ascii_lowercase();
+    let clean_model = config
+        .widget_coder_model
+        .trim()
+        .strip_prefix("groq/")
+        .unwrap_or(config.widget_coder_model.trim());
+
+    if provider == "local-ollama" || clean_model == "local-ollama" || clean_model.is_empty() {
+        return ("", "", false);
+    }
+    if provider != "groq" && !provider.is_empty() {
+        if !config.coder_api_key.trim().is_empty() && !config.coder_base_url.trim().is_empty() {
+            return (config.coder_base_url.trim(), config.coder_api_key.trim(), true);
+        }
+        return ("", "", false);
+    }
+    if !config.groq_api_key.trim().is_empty() {
+        return (config.groq_base_url.trim(), config.groq_api_key.trim(), true);
+    }
+    if !config.coder_api_key.trim().is_empty() && !config.coder_base_url.trim().is_empty() {
+        return (config.coder_base_url.trim(), config.coder_api_key.trim(), true);
+    }
+    ("", "", false)
+}
+
+/// Runs a secret-scanned Playground test prompt against Groq Cloud / OpenAI-compatible chat API
+/// directly from Settings so the user can test any selected model before vibe-coding widgets.
+pub fn run_groq_playground(config: &AssistantConfig, prompt: &str) -> Result<GroqCoderResponse, String> {
+    let key = config.groq_api_key.trim();
+    if key.is_empty() {
+        return Err("Enter your Groq API key first.".to_string());
+    }
+    let clean_model = config
+        .widget_coder_model
+        .trim()
+        .strip_prefix("groq/")
+        .unwrap_or(config.widget_coder_model.trim());
+    if clean_model.is_empty() || clean_model == "local-ollama" {
+        return Err("Select a Groq cloud model (e.g. from Test Groq or the model picker) first.".to_string());
+    }
+
+    let scan = crate::guardrails::scrub_secrets_for_cloud(prompt);
+    let (raw_content, _finish_reason) = run_openai_compat_chat(
+        &config.groq_base_url,
+        key,
+        clean_model,
+        config.temperature,
+        config.top_p,
+        config.max_tokens.clamp(512, 2048),
+        "You are a concise Groq API playground assistant inside MilkyShell Settings. Respond clearly.",
+        &scan.scrubbed_text,
+    )?;
+    Ok(GroqCoderResponse {
+        html_code: extract_html_fence(&raw_content),
+        raw_content,
+        model_used: clean_model.to_string(),
+        redacted_secrets_count: scan.redacted_count,
+        redacted_categories: scan.categories,
+        used_fallback_local: false,
+    })
+}
+
+/// Runs a secret-scanned Playground test prompt against the dedicated Widget Coder provider
+/// (Google Gemini OpenAI-compat, OpenRouter Free, Cerebras, Mistral, Groq, or Custom).
+pub fn run_coder_playground(config: &AssistantConfig, prompt: &str) -> Result<GroqCoderResponse, String> {
+    let clean_model = config
+        .widget_coder_model
+        .trim()
+        .strip_prefix("groq/")
+        .unwrap_or(config.widget_coder_model.trim());
+    let (base_url, api_key, ok) = resolve_coder_route(config);
+    if !ok {
+        return Err(
+            "Configure your selected Coding Provider API key & model first (or switch Coder Provider to Groq / Local Ollama)."
+                .to_string(),
+        );
+    }
+
+    let scan = crate::guardrails::scrub_secrets_for_cloud(prompt);
+    let (raw_content, _finish_reason) = run_openai_compat_chat(
+        base_url,
+        api_key,
+        clean_model,
+        config.temperature,
+        config.top_p,
+        config.max_tokens.max(1024).min(4096),
+        "You are a coding API verification assistant inside MilkyShell Settings. Respond concisely.",
+        &scan.scrubbed_text,
+    )?;
+    Ok(GroqCoderResponse {
+        html_code: extract_html_fence(&raw_content),
+        raw_content,
+        model_used: clean_model.to_string(),
+        redacted_secrets_count: scan.redacted_count,
+        redacted_categories: scan.categories,
+        used_fallback_local: false,
+    })
+}
+
+/// Runs HTTPS GET/POST strictly through OS Windows HttpClient over stdin JSON so API tokens never
+/// touch CLI arguments or disk files.
+pub fn run_windows_https_json(request_envelope_json: &str) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let script = r#"
+Add-Type -AssemblyName System.Net.Http
+$raw = [Console]::In.ReadToEnd()
+$reqObj = $raw | ConvertFrom-Json
+$client = New-Object System.Net.Http.HttpClient
+$client.Timeout = [TimeSpan]::FromSeconds(45)
+$method = if ($reqObj.method) { [System.Net.Http.HttpMethod]::new($reqObj.method) } else { [System.Net.Http.HttpMethod]::Post }
+$msg = New-Object System.Net.Http.HttpRequestMessage($method, $reqObj.endpoint)
+if ($reqObj.apiKey) {
+  $msg.Headers.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", $reqObj.apiKey)
+}
+if ($reqObj.bodyJson) {
+  $msg.Content = New-Object System.Net.Http.StringContent($reqObj.bodyJson, [System.Text.Encoding]::UTF8, "application/json")
+}
+try {
+  $resp = $client.SendAsync($msg).GetAwaiter().GetResult()
+  $text = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+  $out = @{ status = [int]$resp.StatusCode; body = $text } | ConvertTo-Json -Compress
+  [Console]::Out.WriteLine($out)
+} catch {
+  $err = @{ status = 0; error = $_.Exception.Message } | ConvertTo-Json -Compress
+  [Console]::Out.WriteLine($err)
+}
+"#;
+        let mut child = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed launching HTTPS bridge: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(request_envelope_json.as_bytes())
+                .map_err(|e| format!("HTTPS bridge write error: {e}"))?;
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("HTTPS bridge wait error: {e}"))?;
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let wrapper: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|_| format!("Unexpected HTTPS response: {}", String::from_utf8_lossy(&out.stderr)))?;
+        let status = wrapper.get("status").and_then(|s| s.as_u64()).unwrap_or(0);
+        if status == 0 {
+            let err = wrapper
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Unknown network error");
+            return Err(err.to_string());
+        }
+        let body = wrapper.get("body").and_then(|b| b.as_str()).unwrap_or("");
+        if status >= 400 {
+            return Err(format!("Remote API HTTP {status}: {body}"));
+        }
+        serde_json::from_str::<serde_json::Value>(body)
+            .map_err(|e| format!("Invalid remote JSON response: {e}"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = request_envelope_json;
+        Err("Windows HTTPS bridge unsupported on non-Windows".to_string())
+    }
+}
+
+fn strip_reasoning_tags(raw: &str) -> String {
+    let mut cleaned = raw.trim().to_string();
+    loop {
+        let lower = cleaned.to_ascii_lowercase();
+        let Some(start) = lower.find("<think>") else {
+            break;
+        };
+        if let Some(rel_end) = lower[start + 7..].find("</think>") {
+            let end = start + 7 + rel_end + 8;
+            cleaned = format!("{}{}", &cleaned[..start], &cleaned[end..]);
+        } else {
+            // Unclosed <think>: keep anything after an HTML root tag if one exists inside
+            let after = &cleaned[start + 7..];
+            let after_lower = after.to_ascii_lowercase();
+            if let Some(html_pos) = ["<!doctype", "<html"]
+                .iter()
+                .filter_map(|tag| after_lower.find(tag))
+                .min()
+            {
+                cleaned = after[html_pos..].to_string();
+            } else {
+                cleaned = cleaned[..start].to_string();
+            }
+            break;
+        }
+    }
+    cleaned.trim().to_string()
+}
+
+fn extract_html_fence(raw: &str) -> String {
+    let stripped = strip_reasoning_tags(raw);
+    let lower = stripped.to_ascii_lowercase();
+
+    // 1. Prefer markdown code fences (case-insensitive), even when the closing fence
+    //    was omitted due to token truncation (prevents falling back to intro prose).
+    for marker in ["```html", "```htm", "```"] {
+        if let Some(start) = lower.find(marker) {
+            let after_marker = &stripped[start + marker.len()..];
+            let after_header = if marker == "```" {
+                if let Some(nl) = after_marker.find('\n') {
+                    let first_line = after_marker[..nl].trim();
+                    if !first_line.contains('<') && first_line.len() <= 24 {
+                        &after_marker[nl + 1..]
+                    } else {
+                        after_marker
+                    }
+                } else {
+                    after_marker
+                }
+            } else {
+                after_marker.trim_start_matches(['\r', '\n'])
+            };
+
+            if let Some(end) = after_header.find("```") {
+                return after_header[..end].trim().to_string();
+            }
+            // Unclosed fence (model stopped before writing closing ```): keep code after fence
+            return after_header.trim().to_string();
+        }
+    }
+
+    // 2. If bare prose preceded an HTML document/fragment without fences, slice cleanly from first root tag
+    let root_pos = ["<!doctype", "<html", "<head", "<body", "<style", "<div", "<svg", "<canvas"]
+        .iter()
+        .filter_map(|tag| lower.find(tag))
+        .min();
+    if let Some(pos) = root_pos {
+        let sliced = &stripped[pos..];
+        let sliced_lower = sliced.to_ascii_lowercase();
+        if let Some(close_html) = sliced_lower.rfind("</html>") {
+            return sliced[..close_html + 7].trim().to_string();
+        }
+        return sliced.trim().to_string();
+    }
+
+    stripped
+}
+
+fn has_valid_widget_markup(html: &str) -> bool {
+    let lower = html.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    [
+        "<!doctype",
+        "<html",
+        "<body",
+        "<div",
+        "<svg",
+        "<canvas",
+        "<main",
+        "<section",
+        "<style",
+        "<script",
+    ]
+    .iter()
+    .any(|tag| lower.contains(tag))
+}
+
+fn normalize_widget_html(extracted: &str) -> Result<String, String> {
+    if !has_valid_widget_markup(extracted) {
+        return Err(
+            "Model returned explanation prose instead of HTML widget code. Pick a coding model (Gemini Flash, OpenRouter :free coder, openai/gpt-oss-120b, or qwen/qwen3-32b) or raise Max Tokens >= 4096."
+                .to_string(),
+        );
+    }
+    let mut out = extracted.trim().to_string();
+    let lower = out.to_ascii_lowercase();
+    // Auto-close truncated trailing blocks gracefully if output hit token cap near the end
+    let open_script = lower.matches("<script").count();
+    let close_script = lower.matches("</script>").count();
+    if open_script > close_script {
+        out.push_str("\n</script>");
+    }
+    let open_style = lower.matches("<style").count();
+    let close_style = lower.matches("</style>").count();
+    if open_style > close_style {
+        out.push_str("\n</style>");
+    }
+    if lower.contains("<html") && !lower.contains("</html>") {
+        if lower.contains("<body") && !lower.contains("</body>") {
+            out.push_str("\n</body>");
+        }
+        out.push_str("\n</html>");
+    }
+    Ok(out)
+}
+
+/// Hybrid Router for Vibe-Coded Smartwatch Dock widgets:
+/// Checks Hybrid Data-Zone rule (rejects sending personal local notes/mail),
+/// runs the Rust Regex Secret Scanner BEFORE cloud inference, routes to the configured
+/// Coding API (Gemini/OpenRouter/Cerebras/Mistral/Groq), and falls back to local Ollama
+/// if no cloud coding key is configured.
+pub fn generate_sandboxed_widget_html(
+    config: &AssistantConfig,
+    user_prompt: &str,
+    existing_html: Option<&str>,
+) -> Result<GroqCoderResponse, String> {
+    let scan = crate::guardrails::scrub_secrets_for_cloud(user_prompt);
+    let existing_scrubbed = existing_html
+        .map(|h| crate::guardrails::scrub_secrets_for_cloud(h).scrubbed_text);
+
+    let system_prompt = "You are a UI generator for a compact smartwatch-sized HTML/CSS/JS desktop widget running inside a strictly sandboxed <iframe sandbox=\"allow-scripts\">.\n\
+CRITICAL OUTPUT RULE: Respond ONLY with raw valid standalone HTML starting directly with <!DOCTYPE html> and ending with </html>. Do NOT output explanations, preambles, or markdown backticks.\n\
+Make the UI self-contained (inline <style> and <script>), crisp dark frosted glass aesthetic, responsive inside 100vw x 100vh with box-sizing: border-box and clean overflow.\n\
+DATA DIODE API: There is NO window.__TAURI__, NO localStorage/sessionStorage (opaque null origin), and network fetches are disabled unless explicitly allowed.\n\
+To persist JSON state into MilkyShell's One-Way Data Diode SQLite widget_storage:\n\
+- Save: window.parent.postMessage({ type: 'milk-widget-save', key: 'state', value: { ... } }, '*');\n\
+- Listen for hydration: window.addEventListener('message', (e) => { if (e.data?.type === 'milk-widget-storage') { /* update UI from e.data.storage */ } });";
+
+    let mut prompt_body = format!("Build/update a widget for this request:\n{}", scan.scrubbed_text);
+    if let Some(prev) = existing_scrubbed {
+        prompt_body.push_str(&format!("\n\nExisting HTML to refine:\n```html\n{prev}\n```"));
+    }
+
+    let clean_coder_model = config
+        .widget_coder_model
+        .trim()
+        .strip_prefix("groq/")
+        .unwrap_or(config.widget_coder_model.trim())
+        .to_string();
+
+    let (base_url, api_key, use_cloud) = resolve_coder_route(config);
+    let widget_max_tokens = config.max_tokens.max(4096);
+
+    if use_cloud {
+        let (raw_content, finish_reason) = run_openai_compat_chat(
+            base_url,
+            api_key,
+            &clean_coder_model,
+            config.temperature,
+            config.top_p,
+            widget_max_tokens,
+            system_prompt,
+            &prompt_body,
+        )?;
+        if raw_content.is_empty() {
+            return Err("Cloud coder returned an empty widget generation response".to_string());
+        }
+        let extracted = extract_html_fence(&raw_content);
+        let html_code = normalize_widget_html(&extracted).map_err(|e| {
+            if finish_reason.as_deref() == Some("length") {
+                format!("{e} (Model stopped early at finish_reason=length before emitting HTML.)")
+            } else {
+                e
+            }
+        })?;
+        return Ok(GroqCoderResponse {
+            html_code,
+            raw_content,
+            model_used: clean_coder_model,
+            redacted_secrets_count: scan.redacted_count,
+            redacted_categories: scan.categories,
+            used_fallback_local: false,
+        });
+    }
+
+    // Fallback to local Ollama if cloud coding key is absent or user chose local-ollama
+    let payload = serde_json::json!({
+        "model": config.active_model,
+        "stream": false,
+        "think": config.think_enabled,
+        "options": {
+            "temperature": config.temperature,
+            "top_p": config.top_p,
+            "num_predict": widget_max_tokens
+        },
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": prompt_body }
+        ]
+    })
+    .to_string();
+
+    let (status, raw_resp) = http_request_json(
+        &config.ollama_base_url,
+        "POST",
+        "/api/chat",
+        Some(&payload),
+        Duration::from_secs(90),
+    )?;
+    if status >= 400 {
+        return Err(format!("Local Ollama widget coder HTTP {status}: {raw_resp}"));
+    }
+    let parsed: serde_json::Value = serde_json::from_str(&raw_resp)
+        .map_err(|e| format!("Invalid Ollama response: {e}"))?;
+    let raw_content = parsed
+        .pointer("/message/content")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let extracted = extract_html_fence(&raw_content);
+    let html_code = normalize_widget_html(&extracted)?;
+    Ok(GroqCoderResponse {
+        html_code,
+        raw_content,
+        model_used: config.active_model.clone(),
+        redacted_secrets_count: scan.redacted_count,
+        redacted_categories: scan.categories,
+        used_fallback_local: true,
     })
 }
 
@@ -1356,11 +2054,7 @@ pub fn export_phase8_training_jsonl() -> Result<TrainingExportResult, String> {
 }
 
 pub fn clear_assistant_history_store() -> Result<AssistantStore, String> {
-    let mut store = load_assistant_store()?;
-    store.messages.clear();
-    store.tool_logs.clear();
-    save_assistant_store(store.clone())?;
-    Ok(store)
+    crate::db::clear_assistant_history_db()
 }
 
 #[cfg(test)]
@@ -1488,5 +2182,60 @@ mod tests {
         let tool_calls = parsed["messages"][2]["tool_calls"].as_array().unwrap();
         assert_eq!(tool_calls.len(), 1);
         assert_eq!(tool_calls[0]["function"]["name"], "tile_windows");
+    }
+
+    #[test]
+    fn hard_blocks_sensitive_paths_and_shell_tools() {
+        let cfg = AssistantConfig::default();
+        let ssh = classify_tool_call(
+            "safe_search_files",
+            &serde_json::json!({ "query": "C:\\Users\\user\\.ssh\\id_rsa" }),
+            &cfg,
+        );
+        assert_eq!(ssh.decision, "block");
+
+        let env_arg = classify_tool_call(
+            "safe_search_files",
+            &serde_json::json!({ "query": "C:\\repo\\.env" }),
+            &cfg,
+        );
+        assert_eq!(env_arg.decision, "block");
+
+        let win_temp = classify_tool_call(
+            "safe_search_files",
+            &serde_json::json!({ "query": "C:\\Windows\\Temp" }),
+            &cfg,
+        );
+        assert_eq!(win_temp.decision, "block");
+
+        let ps = classify_tool_call(
+            "run_powershell",
+            &serde_json::json!({ "cmd": "Get-Process" }),
+            &cfg,
+        );
+        assert_eq!(ps.decision, "block");
+    }
+
+    #[test]
+    fn extracts_and_validates_widget_html_across_truncated_and_prose_responses() {
+        // 1. Unclosed ```html fence after prose (exact failure case from truncated outputs)
+        let truncated = "Here is your Hydration widget.\n```html\n<!DOCTYPE html><html><body><div>Water</div><script>const x=1;";
+        let extracted = extract_html_fence(truncated);
+        assert!(!extracted.starts_with("Here is your"));
+        assert!(extracted.starts_with("<!DOCTYPE html>"));
+        let normalized = normalize_widget_html(&extracted).expect("valid truncated HTML recovers cleanly");
+        assert!(normalized.ends_with("</html>"));
+        assert!(normalized.contains("</script>"));
+
+        // 2. Reasoning <think> block + uppercase fence
+        let think_sample = "<think>planning UI</think>\n```HTML\n<div>OK</div>\n```";
+        let ex2 = extract_html_fence(think_sample);
+        assert_eq!(ex2, "<div>OK</div>");
+        assert!(normalize_widget_html(&ex2).is_ok());
+
+        // 3. Plain text with zero HTML must fail cleanly instead of saving prose as a widget
+        let plain_prose = "Sure, I can help build that hydration tracker once you clarify your target units.";
+        let ex3 = extract_html_fence(plain_prose);
+        assert!(normalize_widget_html(&ex3).is_err());
     }
 }

@@ -1,7 +1,8 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
-import { GripHorizontal, Pin, PinOff, Plus } from "lucide-react";
+import { GripHorizontal, ImagePlus, Pin, PinOff, Plus, X } from "lucide-react";
 import { NOTE_COLOR_ORDER, NOTE_THEMES } from "../lib/noteThemes";
+import { extractImagesFromClipboardOrFiles } from "../lib/noteImages";
 import { getDesktopSafeBounds } from "../lib/autoArrange";
 import { StickyNote, StickyNoteColor } from "../types/shell";
 
@@ -22,6 +23,22 @@ export function FloatingStickyNote({
 }: FloatingStickyNoteProps) {
   const theme = NOTE_THEMES[note.color] ?? NOTE_THEMES.glass;
   const [isInteracting, setIsInteracting] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = () => setCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [ctxMenu]);
   const startRef = useRef<{
     pointerX: number;
     pointerY: number;
@@ -134,6 +151,14 @@ export function FloatingStickyNote({
       exit={{ opacity: 0, scale: 0.88 }}
       transition={isInteracting ? { duration: 0 } : SPRING_SPEC}
       onPointerDown={() => onBringToFront(note.id)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setCtxMenu({
+          x: Math.min(window.innerWidth - 170, e.clientX),
+          y: Math.min(window.innerHeight - 130, e.clientY),
+        });
+      }}
       className="specular-sheen"
       style={{
         position: "fixed",
@@ -196,35 +221,37 @@ export function FloatingStickyNote({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-          <motion.button
-            whileHover={{ scale: 1.1 }}
-            whileTap={{ scale: 0.92 }}
-            onClick={() => onUpdate(note.id, { isPinned: !note.isPinned })}
-            title={note.isPinned ? "Unpin Note" : "Pin Note"}
-            style={{
-              width: 26,
-              height: 26,
-              borderRadius: 999,
-              border: "none",
-              background: note.isPinned
-                ? "rgba(0,0,0,0.16)"
-                : "rgba(255,255,255,0.22)",
-              color: theme.text,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              cursor: "pointer",
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            style={{ display: "none" }}
+            onChange={(e) => {
+              const files = e.target.files;
+              void extractImagesFromClipboardOrFiles(files).then((imgs) => {
+                if (imgs.length > 0) {
+                  onUpdate(note.id, { images: [...(note.images ?? []), ...imgs] });
+                }
+              });
+              e.target.value = "";
             }}
-          >
-            {note.isPinned ? <Pin size={13} /> : <PinOff size={13} />}
-          </motion.button>
+          />
+          {note.isPinned && (
+            <span
+              title="Pinned note (Right-click note to unpin or insert image)"
+              style={{ opacity: 0.65, display: "flex", alignItems: "center" }}
+            >
+              <Pin size={12} />
+            </span>
+          )}
 
           {/* Corner + rotated 45deg to × for docking back into Hub */}
           <motion.button
             whileHover={{ scale: 1.12 }}
             whileTap={{ scale: 0.92 }}
             onClick={() => onDockBack(note.id)}
-            title="Dock back into Sticky Notes Hub"
+            title="Dock back into Sticky Notes Hub (Right-click note to insert image or pin)"
             style={{
               width: 26,
               height: 26,
@@ -266,10 +293,21 @@ export function FloatingStickyNote({
       <textarea
         className="milk-scroll"
         value={note.content}
-        placeholder="Write something..."
+        placeholder="Write something (Ctrl+V to paste images)..."
         onChange={(e) => onUpdate(note.id, { content: e.target.value })}
+        onPaste={(e) => {
+          const files = e.clipboardData?.files;
+          if (files && files.length > 0) {
+            void extractImagesFromClipboardOrFiles(files).then((imgs) => {
+              if (imgs.length > 0) {
+                onUpdate(note.id, { images: [...(note.images ?? []), ...imgs] });
+              }
+            });
+          }
+        }}
         style={{
           flex: 1,
+          minHeight: 72,
           resize: "none",
           border: "none",
           borderRadius: 12,
@@ -282,6 +320,66 @@ export function FloatingStickyNote({
           outline: "none",
         }}
       />
+
+      {(note.images?.length ?? 0) > 0 && (
+        <div
+          className="milk-scroll"
+          style={{
+            display: "flex",
+            gap: 6,
+            overflowX: "auto",
+            paddingBottom: 2,
+          }}
+        >
+          {(note.images ?? []).map((src, idx) => (
+            <div
+              key={`${idx}-${src.slice(0, 24)}`}
+              style={{
+                position: "relative",
+                flexShrink: 0,
+                width: 68,
+                height: 54,
+                borderRadius: 9,
+                overflow: "hidden",
+                border: "1px solid rgba(255,255,255,0.28)",
+              }}
+            >
+              <img
+                src={src}
+                alt={`Note attachment ${idx + 1}`}
+                style={{ width: "100%", height: "100%", objectFit: "cover" }}
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdate(note.id, {
+                    images: (note.images ?? []).filter((_, i) => i !== idx),
+                  })
+                }
+                title="Remove image"
+                style={{
+                  position: "absolute",
+                  top: 3,
+                  right: 3,
+                  width: 16,
+                  height: 16,
+                  borderRadius: 999,
+                  border: "none",
+                  background: "rgba(0,0,0,0.68)",
+                  color: "#ffffff",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  cursor: "pointer",
+                  padding: 0,
+                }}
+              >
+                <X size={10} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Corner Resize Handle */}
       <div
@@ -309,6 +407,66 @@ export function FloatingStickyNote({
           />
         </svg>
       </div>
+      {ctxMenu && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="glossy-panel-dark"
+          style={{
+            position: "fixed",
+            left: ctxMenu.x,
+            top: ctxMenu.y,
+            zIndex: 9999,
+            minWidth: 162,
+            borderRadius: 14,
+            padding: 6,
+            display: "flex",
+            flexDirection: "column",
+            gap: 3,
+            background:
+              "linear-gradient(155deg, rgba(22, 26, 38, 0.96) 0%, rgba(12, 16, 26, 0.95) 100%)",
+            border: "1px solid rgba(255,255,255,0.22)",
+            boxShadow: "0 18px 36px rgba(0,0,0,0.45)",
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              fileInputRef.current?.click();
+              setCtxMenu(null);
+            }}
+            style={floatingCtxBtn}
+          >
+            <ImagePlus size={13} />
+            <span>Insert Image</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onUpdate(note.id, { isPinned: !note.isPinned });
+              setCtxMenu(null);
+            }}
+            style={floatingCtxBtn}
+          >
+            {note.isPinned ? <PinOff size={13} /> : <Pin size={13} />}
+            <span>{note.isPinned ? "Unpin Note" : "Pin Note"}</span>
+          </button>
+        </div>
+      )}
     </motion.div>
   );
 }
+
+const floatingCtxBtn: React.CSSProperties = {
+  border: "none",
+  background: "transparent",
+  color: "#ffffff",
+  borderRadius: 9,
+  padding: "7px 10px",
+  fontSize: 12,
+  fontWeight: 600,
+  display: "flex",
+  alignItems: "center",
+  gap: 8,
+  cursor: "pointer",
+  textAlign: "left",
+};

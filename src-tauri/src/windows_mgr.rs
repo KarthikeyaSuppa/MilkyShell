@@ -1,11 +1,14 @@
+use crate::voice::VoiceRuntime;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
-    Mutex, OnceLock,
+    mpsc, Arc, Mutex, OnceLock,
 };
 use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::apps::{extract_icon_data_url, friendly_app_name};
@@ -15,7 +18,7 @@ use crate::apps::hicon_to_png_data_url_no_destroy;
 
 #[cfg(target_os = "windows")]
 use windows::{
-    core::{BOOL, PWSTR},
+    core::{w, BOOL, PWSTR},
     Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, RECT, WPARAM},
     Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS},
     Win32::System::Diagnostics::ToolHelp::{
@@ -29,19 +32,20 @@ use windows::{
         PROCESS_TERMINATE,
     },
     Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LMENU, VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN,
-        VK_SHIFT, VK_TAB,
+        GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
+        VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
     },
     Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, CallNextHookEx, DispatchMessageW, EnumWindows, GetClassLongPtrW,
-        GetClassNameW, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW,
-        GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-        IsWindow, IsWindowVisible, IsZoomed, PostMessageW, PostThreadMessageW, SendMessageTimeoutW,
-        SetForegroundWindow, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
-        UnhookWindowsHookEx, GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, HC_ACTION, ICON_BIG,
-        ICON_SMALL2, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, SMTO_ABORTIFHUNG, SM_CXSCREEN,
+        BringWindowToTop, CallNextHookEx, DispatchMessageW, EnumWindows, FindWindowExW,
+        GetClassLongPtrW, GetClassNameW, GetForegroundWindow, GetMessageW, GetSystemMetrics,
+        GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
+        PostThreadMessageW, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos,
+        SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx, GCLP_HICON,
+        GCLP_HICONSM, GWL_EXSTYLE, HC_ACTION, ICON_BIG, ICON_SMALL2, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN,
+        MSG, SMTO_ABORTIFHUNG, SM_CXSCREEN,
         SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOZORDER, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-        WH_KEYBOARD_LL, WM_CLOSE, WM_GETICON, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
+        WH_KEYBOARD_LL, WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
         WM_SYSKEYUP, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
     },
 };
@@ -53,9 +57,13 @@ pub struct OpenWindowInfo {
     pub title: String,
     pub process_name: String,
     pub exe_path: String,
+    pub window_class: String,
     pub icon_data_url: Option<String>,
     pub is_minimized: bool,
     pub is_foreground: bool,
+    pub progress_percent: Option<u8>,
+    pub progress_label: Option<String>,
+    pub is_transfer_dialog: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -209,10 +217,139 @@ fn is_eligible_taskbar_window(hwnd: HWND, own_pid: u32) -> bool {
     }
 }
 
+static ACTIVE_DOWNLOADS_CACHE: OnceLock<Mutex<(Option<String>, Instant)>> = OnceLock::new();
+
+fn downloads_cache() -> &'static Mutex<(Option<String>, Instant)> {
+    ACTIVE_DOWNLOADS_CACHE
+        .get_or_init(|| Mutex::new((None, Instant::now() - Duration::from_secs(10))))
+}
+
+/// Checks `%USERPROFILE%\Downloads` for active `.crdownload` / `.part` / `.tmp` files modified
+/// recently so Chrome / Edge / Firefox dock tiles display live download activity badges.
+fn active_browser_download_label() -> Option<String> {
+    if let Ok(guard) = downloads_cache().lock() {
+        if guard.1.elapsed() < Duration::from_millis(1200) {
+            return guard.0.clone();
+        }
+    }
+
+    let mut active_count = 0usize;
+    if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        let dl_dir = PathBuf::from(home).join("Downloads");
+        if let Ok(entries) = fs::read_dir(&dl_dir) {
+            let now = SystemTime::now();
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                if name.ends_with(".crdownload")
+                    || name.ends_with(".part")
+                    || name.ends_with(".opdownload")
+                {
+                    if let Ok(meta) = entry.metadata() {
+                        if let Ok(mod_t) = meta.modified() {
+                            if now.duration_since(mod_t).unwrap_or(Duration::from_secs(999))
+                                <= Duration::from_secs(25)
+                            {
+                                active_count += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let label = if active_count == 1 {
+        Some("Downloading 1 file".to_string())
+    } else if active_count > 1 {
+        Some(format!("Downloading {active_count} files"))
+    } else {
+        None
+    };
+
+    if let Ok(mut guard) = downloads_cache().lock() {
+        *guard = (label.clone(), Instant::now());
+    }
+    label
+}
+
+/// Extracts `0..=100` progress & human label from File Explorer (`OperationStatusWindow`),
+/// archive extractors (7-Zip/WinRAR), or download progress window titles.
+pub fn extract_window_progress(
+    title: &str,
+    window_class: &str,
+    process_name: &str,
+) -> (Option<u8>, Option<String>, bool) {
+    let cls_lower = window_class.to_lowercase();
+    let is_transfer_dialog = cls_lower == "operationstatuswindow";
+    let title_lower = title.to_lowercase();
+
+    // Match explicit `<num>%` anywhere cleanly
+    let mut parsed_pct: Option<u8> = None;
+    let bytes = title.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'%' && idx > 0 {
+            let mut start = idx;
+            while start > 0 && bytes[start - 1].is_ascii_digit() {
+                start -= 1;
+            }
+            if start < idx {
+                if let Ok(val) = title[start..idx].parse::<u16>() {
+                    if val <= 100 {
+                        parsed_pct = Some(val as u8);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let action_word = if title_lower.contains("copying") {
+        Some("Copying")
+    } else if title_lower.contains("moving") {
+        Some("Moving")
+    } else if title_lower.contains("extract") {
+        Some("Extracting")
+    } else if title_lower.contains("deleting") || title_lower.contains("recycling") {
+        Some("Deleting")
+    } else if title_lower.contains("download") {
+        Some("Downloading")
+    } else if is_transfer_dialog {
+        Some("Transferring")
+    } else {
+        None
+    };
+
+    if let Some(pct) = parsed_pct {
+        let lbl = match action_word {
+            Some(act) => format!("{act} {pct}%"),
+            None => format!("{pct}%"),
+        };
+        return (Some(pct), Some(lbl), is_transfer_dialog || action_word.is_some());
+    }
+
+    if let Some(act) = action_word {
+        return (None, Some(format!("{act}...")), is_transfer_dialog);
+    }
+
+    let proc_lower = process_name.to_lowercase();
+    if matches!(
+        proc_lower.as_str(),
+        "chrome.exe" | "msedge.exe" | "firefox.exe" | "brave.exe"
+    ) {
+        if let Some(dl_label) = active_browser_download_label() {
+            return (None, Some(dl_label), false);
+        }
+    }
+
+    (None, None, is_transfer_dialog)
+}
+
 #[cfg(target_os = "windows")]
 fn get_window_icon_cached(hwnd: HWND, exe_path: &str) -> Option<String> {
-    let cache_key = if !exe_path.is_empty() {
-        format!("exe:{}", exe_path.to_lowercase())
+    let exe_lower = exe_path.to_lowercase();
+    let is_uwp_host = exe_lower.ends_with("applicationframehost.exe") || exe_lower.ends_with("wwahost.exe");
+    let cache_key = if !exe_path.is_empty() && !is_uwp_host {
+        format!("exe:{exe_lower}")
     } else {
         format!("hwnd:{}", hwnd.0 as isize)
     };
@@ -223,7 +360,7 @@ fn get_window_icon_cached(hwnd: HWND, exe_path: &str) -> Option<String> {
         }
     }
 
-    let extracted = if !exe_path.is_empty() {
+    let extracted = if !exe_path.is_empty() && !is_uwp_host {
         extract_icon_data_url(exe_path)
     } else {
         None
@@ -308,19 +445,39 @@ pub fn enumerate_open_windows() -> Vec<OpenWindowInfo> {
             .map(|hwnd| {
                 let raw = hwnd.0 as isize;
                 let title = read_hwnd_title(hwnd);
-                let (_pid, exe_path, process_name) = read_hwnd_exe(hwnd);
+                let window_class = read_hwnd_class(hwnd);
+                let (_pid, mut exe_path, mut process_name) = read_hwnd_exe(hwnd);
+                if process_name.eq_ignore_ascii_case("applicationframehost.exe") {
+                    if let Ok(core_hwnd) = unsafe {
+                        FindWindowExW(Some(hwnd), None, w!("Windows.UI.Core.CoreWindow"), None)
+                    } {
+                        if !core_hwnd.is_invalid() {
+                            let (_cpid, c_exe, c_proc) = read_hwnd_exe(core_hwnd);
+                            if !c_exe.is_empty() {
+                                exe_path = c_exe;
+                                process_name = c_proc;
+                            }
+                        }
+                    }
+                }
                 let icon_data_url = get_window_icon_cached(hwnd, &exe_path);
                 let is_minimized = unsafe { IsIconic(hwnd).as_bool() };
                 let is_foreground = raw == ctx.fg_hwnd && !is_minimized;
+                let (progress_percent, progress_label, is_transfer_dialog) =
+                    extract_window_progress(&title, &window_class, &process_name);
 
                 OpenWindowInfo {
                     hwnd: raw,
                     title,
                     process_name,
                     exe_path,
+                    window_class,
                     icon_data_url,
                     is_minimized,
                     is_foreground,
+                    progress_percent,
+                    progress_label,
+                    is_transfer_dialog,
                 }
             })
             .collect();
@@ -900,67 +1057,327 @@ pub fn tile_open_windows_on_monitor(app: &AppHandle, layout_raw: &str) -> Result
     }
 }
 
-static HOOK_APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+// Also keep standard WM_GETICON constant import reachable
+#[cfg(target_os = "windows")]
+use windows::Win32::UI::WindowsAndMessaging::WM_GETICON;
+
+#[derive(Debug, Clone)]
+enum HookDispatchMsg {
+    AltTabStep(i32),
+    AltTabCommit,
+    AltTabCancel,
+    PanicRecovery,
+    PttDown,
+    PttUp,
+    PttToggle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedHotkeySpec {
+    pub need_ctrl: bool,
+    pub need_alt: bool,
+    pub need_shift: bool,
+    pub need_win: bool,
+    pub main_vk: Option<u32>,
+    pub raw_spec: String,
+}
+
+impl Default for ParsedHotkeySpec {
+    fn default() -> Self {
+        Self {
+            need_ctrl: true,
+            need_alt: true,
+            need_shift: false,
+            need_win: false,
+            main_vk: Some(0x20), // Space
+            raw_spec: "Ctrl+Alt+Space".to_string(),
+        }
+    }
+}
+
+/// Parses hotkey specs like "Ctrl+Alt+Space", "<ctrl>+<cmd>" (modifier-only!), "Ctrl+Shift+V", or "F9"
+/// using Larkyn's modifier normalization design.
+pub fn parse_ptt_hotkey_spec(spec: &str) -> ParsedHotkeySpec {
+    let mut parsed = ParsedHotkeySpec {
+        need_ctrl: false,
+        need_alt: false,
+        need_shift: false,
+        need_win: false,
+        main_vk: None,
+        raw_spec: spec.trim().to_string(),
+    };
+    for part in spec.split('+') {
+        let tok = part.trim().trim_matches(|c| c == '<' || c == '>').to_lowercase();
+        if tok.is_empty() {
+            continue;
+        }
+        match tok.as_str() {
+            "ctrl" | "control" => parsed.need_ctrl = true,
+            "alt" | "option" | "alt_gr" => parsed.need_alt = true,
+            "shift" => parsed.need_shift = true,
+            "win" | "cmd" | "super" | "meta" | "windows" => parsed.need_win = true,
+            "space" => parsed.main_vk = Some(0x20),
+            "enter" | "return" => parsed.main_vk = Some(0x0D),
+            "tab" => parsed.main_vk = Some(0x09),
+            "esc" | "escape" => parsed.main_vk = Some(0x1B),
+            s if s.starts_with('f') && s.len() <= 3 => {
+                if let Ok(num) = s[1..].parse::<u32>() {
+                    if (1..=24).contains(&num) {
+                        parsed.main_vk = Some(0x70 + (num - 1));
+                    }
+                }
+            }
+            s if s.len() == 1 => {
+                let ch = s.chars().next().unwrap_or(' ');
+                if ch.is_ascii_alphanumeric() {
+                    parsed.main_vk = Some(ch.to_ascii_uppercase() as u32);
+                }
+            }
+            _ => {}
+        }
+    }
+    if !parsed.need_ctrl && !parsed.need_alt && !parsed.need_shift && !parsed.need_win && parsed.main_vk.is_none() {
+        return ParsedHotkeySpec::default();
+    }
+    parsed
+}
+
+static HOOK_TX: OnceLock<Mutex<Option<mpsc::Sender<HookDispatchMsg>>>> = OnceLock::new();
 static ALT_TAB_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PTT_HELD_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PTT_MODE_IS_HOLD: AtomicBool = AtomicBool::new(true);
+static PTT_PRESSED_AT_MS: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+static PTT_SPEC: OnceLock<Mutex<ParsedHotkeySpec>> = OnceLock::new();
+static MOD_CTRL: AtomicBool = AtomicBool::new(false);
+static MOD_ALT: AtomicBool = AtomicBool::new(false);
+static MOD_SHIFT: AtomicBool = AtomicBool::new(false);
+static MOD_WIN: AtomicBool = AtomicBool::new(false);
+static MAIN_KEY_HELD: AtomicBool = AtomicBool::new(false);
 static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static FULLSCREEN_PTT_ALLOWED: AtomicBool = AtomicBool::new(false);
+static FULLSCREEN_CURRENTLY_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+fn hook_tx_store() -> &'static Mutex<Option<mpsc::Sender<HookDispatchMsg>>> {
+    HOOK_TX.get_or_init(|| Mutex::new(None))
+}
+
+fn ptt_spec_store() -> &'static Mutex<ParsedHotkeySpec> {
+    PTT_SPEC.get_or_init(|| Mutex::new(ParsedHotkeySpec::default()))
+}
+
+fn ptt_pressed_at() -> &'static Mutex<Option<Instant>> {
+    PTT_PRESSED_AT_MS.get_or_init(|| Mutex::new(None))
+}
+
+pub fn update_ptt_hotkey_runtime(spec: &str, mode: &str, allow_fullscreen_pill: bool) {
+    let parsed = parse_ptt_hotkey_spec(spec);
+    if let Ok(mut guard) = ptt_spec_store().lock() {
+        *guard = parsed;
+    }
+    PTT_MODE_IS_HOLD.store(mode.trim().to_lowercase() != "toggle", Ordering::SeqCst);
+    FULLSCREEN_PTT_ALLOWED.store(allow_fullscreen_pill, Ordering::SeqCst);
+}
+
+pub fn set_fullscreen_state_for_hook(active: bool) {
+    FULLSCREEN_CURRENTLY_ACTIVE.store(active, Ordering::SeqCst);
+}
+
+fn push_hook_msg(msg: HookDispatchMsg) {
+    if let Ok(guard) = hook_tx_store().lock() {
+        if let Some(ref tx) = *guard {
+            let _ = tx.send(msg);
+        }
+    }
+}
 
 #[cfg(target_os = "windows")]
-unsafe extern "system" fn alt_tab_ll_hook(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe fn is_vk_down_or(atomic: &AtomicBool, vk_a: i32, vk_b: Option<i32>) -> bool {
+    if atomic.load(Ordering::Relaxed) {
+        return true;
+    }
+    if (GetAsyncKeyState(vk_a) as u16 & 0x8000) != 0 {
+        return true;
+    }
+    if let Some(vb) = vk_b {
+        if (GetAsyncKeyState(vb) as u16 & 0x8000) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn keyboard_ll_hook(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if ncode == HC_ACTION as i32 {
         let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
         let msg = wparam.0 as u32;
         let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
         let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+        let vk = kb.vkCode;
 
-        if is_down && kb.vkCode == VK_TAB.0 as u32 && (kb.flags.0 & LLKHF_ALTDOWN.0) != 0 {
-            let ctrl_down = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
-            let win_down = ((GetAsyncKeyState(VK_LWIN.0 as i32) as u16 & 0x8000) != 0)
-                || ((GetAsyncKeyState(VK_RWIN.0 as i32) as u16 & 0x8000) != 0);
-            if !ctrl_down && !win_down {
-                let shift_down = (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
-                ALT_TAB_ACTIVE.store(true, Ordering::SeqCst);
-                if let Some(app) = HOOK_APP_HANDLE.get() {
-                    let _ = app.emit_to(
-                        "shell-bar",
-                        "milkyshell:alt-tab-step",
-                        if shift_down { -1i32 } else { 1i32 },
-                    );
-                }
-                return LRESULT(1);
-            }
-        } else if is_down && kb.vkCode == VK_ESCAPE.0 as u32 && ALT_TAB_ACTIVE.load(Ordering::SeqCst)
-        {
+        // Track normalized modifier states cleanly (L/R unified like Larkyn hotkey.py)
+        let is_ctrl_vk = vk == VK_CONTROL.0 as u32 || vk == VK_LCONTROL.0 as u32 || vk == VK_RCONTROL.0 as u32;
+        let is_alt_vk = vk == VK_MENU.0 as u32 || vk == VK_LMENU.0 as u32 || vk == VK_RMENU.0 as u32;
+        let is_shift_vk = vk == VK_SHIFT.0 as u32 || vk == VK_LSHIFT.0 as u32 || vk == VK_RSHIFT.0 as u32;
+        let is_win_vk = vk == VK_LWIN.0 as u32 || vk == VK_RWIN.0 as u32;
+
+        if is_ctrl_vk {
+            MOD_CTRL.store(is_down, Ordering::SeqCst);
+        } else if is_alt_vk {
+            MOD_ALT.store(is_down, Ordering::SeqCst);
+        } else if is_shift_vk {
+            MOD_SHIFT.store(is_down, Ordering::SeqCst);
+        } else if is_win_vk {
+            MOD_WIN.store(is_down, Ordering::SeqCst);
+        }
+
+        let ctrl_down = is_vk_down_or(&MOD_CTRL, VK_CONTROL.0 as i32, Some(VK_LCONTROL.0 as i32));
+        let alt_down = is_vk_down_or(&MOD_ALT, VK_MENU.0 as i32, Some(VK_LMENU.0 as i32))
+            || (kb.flags.0 & LLKHF_ALTDOWN.0) != 0;
+        let shift_down = is_vk_down_or(&MOD_SHIFT, VK_SHIFT.0 as i32, Some(VK_LSHIFT.0 as i32));
+        let win_down = is_vk_down_or(&MOD_WIN, VK_LWIN.0 as i32, Some(VK_RWIN.0 as i32));
+
+        // 1. PANIC HOTKEY (HIGHEST PRIORITY): Ctrl + Alt + Shift + Esc -> non-blocking immediate recovery!
+        if is_down && vk == VK_ESCAPE.0 as u32 && ctrl_down && alt_down && shift_down {
             ALT_TAB_ACTIVE.store(false, Ordering::SeqCst);
-            if let Some(app) = HOOK_APP_HANDLE.get() {
-                let _ = app.emit_to("shell-bar", "milkyshell:alt-tab-cancel", true);
-            }
+            push_hook_msg(HookDispatchMsg::PanicRecovery);
             return LRESULT(1);
-        } else if is_up
-            && (kb.vkCode == VK_LMENU.0 as u32
-                || kb.vkCode == VK_RMENU.0 as u32
-                || kb.vkCode == VK_MENU.0 as u32)
-            && ALT_TAB_ACTIVE.swap(false, Ordering::SeqCst)
-        {
-            if let Some(app) = HOOK_APP_HANDLE.get() {
-                let _ = app.emit_to("shell-bar", "milkyshell:alt-tab-commit", true);
+        }
+
+        // 2. Push-to-Talk Global Hotkey (supports modifier-only e.g. Ctrl+Win and standard combos!)
+        if let Ok(spec) = ptt_spec_store().try_lock() {
+            if let Some(target_vk) = spec.main_vk {
+                if vk == target_vk && is_down {
+                    MAIN_KEY_HELD.store(true, Ordering::SeqCst);
+                } else if vk == target_vk && is_up {
+                    MAIN_KEY_HELD.store(false, Ordering::SeqCst);
+                }
             }
+            let main_ok = spec.main_vk.map(|tvk| tvk == vk && is_down || MAIN_KEY_HELD.load(Ordering::Relaxed)).unwrap_or(true);
+            let mods_ok = (!spec.need_ctrl || ctrl_down)
+                && (!spec.need_alt || alt_down)
+                && (!spec.need_shift || shift_down)
+                && (!spec.need_win || win_down);
+            // Prevent Shift+Ctrl+Alt+Esc or Alt+Tab colliding when spec is simple modifier-only
+            let trigger_is_spec_key = (spec.main_vk == Some(vk))
+                || (spec.main_vk.is_none()
+                    && ((spec.need_ctrl && is_ctrl_vk)
+                        || (spec.need_alt && is_alt_vk)
+                        || (spec.need_shift && is_shift_vk)
+                        || (spec.need_win && is_win_vk)));
+
+            if is_down && mods_ok && main_ok && trigger_is_spec_key && !PTT_HELD_ACTIVE.load(Ordering::SeqCst) {
+                PTT_HELD_ACTIVE.store(true, Ordering::SeqCst);
+                if let Ok(mut ts) = ptt_pressed_at().try_lock() {
+                    *ts = Some(Instant::now());
+                }
+                if PTT_MODE_IS_HOLD.load(Ordering::Relaxed) {
+                    push_hook_msg(HookDispatchMsg::PttDown);
+                } else {
+                    push_hook_msg(HookDispatchMsg::PttToggle);
+                }
+                if spec.main_vk == Some(vk) && vk != VK_SPACE.0 as u32 {
+                    return LRESULT(1);
+                }
+            } else if is_up && PTT_HELD_ACTIVE.load(Ordering::SeqCst) && (!mods_ok || spec.main_vk == Some(vk)) {
+                PTT_HELD_ACTIVE.store(false, Ordering::SeqCst);
+                if PTT_MODE_IS_HOLD.load(Ordering::Relaxed) {
+                    push_hook_msg(HookDispatchMsg::PttUp);
+                }
+            }
+        }
+
+        // 3. Glossy Alt+Tab Window Switcher (returns <5us without calling any IPC inside hook!)
+        if is_down && vk == VK_TAB.0 as u32 && alt_down && !ctrl_down && !win_down {
+            ALT_TAB_ACTIVE.store(true, Ordering::SeqCst);
+            push_hook_msg(HookDispatchMsg::AltTabStep(if shift_down { -1 } else { 1 }));
+            return LRESULT(1);
+        } else if is_down && vk == VK_ESCAPE.0 as u32 && ALT_TAB_ACTIVE.swap(false, Ordering::SeqCst) {
+            push_hook_msg(HookDispatchMsg::AltTabCancel);
+            return LRESULT(1);
+        } else if is_up && is_alt_vk && ALT_TAB_ACTIVE.swap(false, Ordering::SeqCst) {
+            push_hook_msg(HookDispatchMsg::AltTabCommit);
         }
     }
 
     CallNextHookEx(None, ncode, wparam, lparam)
 }
 
-pub fn start_alt_tab_hook(app: AppHandle) {
-    let _ = HOOK_APP_HANDLE.set(app);
+/// Starts the low-latency Win32 keyboard hook + decoupled dispatcher worker thread so
+/// Tauri IPC never blocks inside `WH_KEYBOARD_LL` (fixing Windows LowLevelHooksTimeout drops).
+pub fn start_keyboard_hook(app: AppHandle, voice: Arc<VoiceRuntime>) {
     #[cfg(target_os = "windows")]
     {
         if HOOK_THREAD_ID.load(Ordering::SeqCst) != 0 {
             return;
         }
-        thread::spawn(|| unsafe {
+
+        let (tx, rx) = mpsc::channel::<HookDispatchMsg>();
+        if let Ok(mut guard) = hook_tx_store().lock() {
+            *guard = Some(tx);
+        }
+
+        let app_dispatch = app.clone();
+        let voice_dispatch = Arc::clone(&voice);
+        thread::spawn(move || {
+            let mut toggle_open = false;
+            while let Ok(ev) = rx.recv() {
+                match ev {
+                    HookDispatchMsg::AltTabStep(delta) => {
+                        let _ = app_dispatch.emit_to("shell-bar", "milkyshell:alt-tab-step", delta);
+                    }
+                    HookDispatchMsg::AltTabCommit => {
+                        let _ = app_dispatch.emit_to("shell-bar", "milkyshell:alt-tab-commit", true);
+                    }
+                    HookDispatchMsg::AltTabCancel => {
+                        let _ = app_dispatch.emit_to("shell-bar", "milkyshell:alt-tab-cancel", true);
+                    }
+                    HookDispatchMsg::PanicRecovery => {
+                        let cfg = crate::assistant::load_assistant_store().ok().map(|s| s.config);
+                        crate::guardrails::trigger_panic_recovery(&app_dispatch, &voice_dispatch, cfg);
+                    }
+                    HookDispatchMsg::PttDown => {
+                        if FULLSCREEN_CURRENTLY_ACTIVE.load(Ordering::Relaxed)
+                            && !FULLSCREEN_PTT_ALLOWED.load(Ordering::Relaxed)
+                        {
+                            continue;
+                        }
+                        voice_dispatch.set_ptt(&app_dispatch, true);
+                        let _ = app_dispatch.emit_to("desktop-canvas", "milkyshell:ptt-hotkey-state", true);
+                    }
+                    HookDispatchMsg::PttUp => {
+                        // Larkyn-inspired 0.28s accidental tap protection still triggers transcribe cleanly if held
+                        let held_ok = ptt_pressed_at()
+                            .lock()
+                            .ok()
+                            .and_then(|g| *g)
+                            .map(|t| t.elapsed() >= Duration::from_millis(260))
+                            .unwrap_or(true);
+                        if held_ok {
+                            voice_dispatch.set_ptt(&app_dispatch, false);
+                        } else {
+                            voice_dispatch.set_ptt(&app_dispatch, false);
+                        }
+                        let _ = app_dispatch.emit_to("desktop-canvas", "milkyshell:ptt-hotkey-state", false);
+                    }
+                    HookDispatchMsg::PttToggle => {
+                        if FULLSCREEN_CURRENTLY_ACTIVE.load(Ordering::Relaxed)
+                            && !FULLSCREEN_PTT_ALLOWED.load(Ordering::Relaxed)
+                        {
+                            continue;
+                        }
+                        toggle_open = !toggle_open;
+                        voice_dispatch.set_ptt(&app_dispatch, toggle_open);
+                        let _ = app_dispatch.emit_to("desktop-canvas", "milkyshell:ptt-hotkey-state", toggle_open);
+                    }
+                }
+            }
+        });
+
+        thread::spawn(move || unsafe {
             let tid = GetCurrentThreadId();
             HOOK_THREAD_ID.store(tid, Ordering::SeqCst);
-            let Ok(hhook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(alt_tab_ll_hook), None, 0)
+            let Ok(hhook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_ll_hook), None, 0)
             else {
                 HOOK_THREAD_ID.store(0, Ordering::SeqCst);
                 return;
@@ -974,9 +1391,17 @@ pub fn start_alt_tab_hook(app: AppHandle) {
             HOOK_THREAD_ID.store(0, Ordering::SeqCst);
         });
     }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (app, voice);
 }
 
-pub fn stop_alt_tab_hook() {
+pub fn rearm_keyboard_hook_if_needed(app: &AppHandle, voice: &Arc<VoiceRuntime>) {
+    if HOOK_THREAD_ID.load(Ordering::SeqCst) == 0 {
+        start_keyboard_hook(app.clone(), Arc::clone(voice));
+    }
+}
+
+pub fn stop_keyboard_hook() {
     #[cfg(target_os = "windows")]
     {
         let tid = HOOK_THREAD_ID.swap(0, Ordering::SeqCst);
@@ -1030,6 +1455,25 @@ mod tests {
                 assert!(!(overlaps_x && overlaps_y), "Tile {i} overlaps {j}");
             }
         }
+    }
+
+    #[test]
+    fn parses_progress_and_modifier_only_hotkeys_cleanly() {
+        let (pct, lbl, is_xfer) =
+            extract_window_progress("Copying 4 items (63% complete)", "OperationStatusWindow", "explorer.exe");
+        assert_eq!(pct, Some(63));
+        assert_eq!(lbl.as_deref(), Some("Copying 63%"));
+        assert!(is_xfer);
+
+        let mod_only = parse_ptt_hotkey_spec("<ctrl>+<cmd>");
+        assert!(mod_only.need_ctrl);
+        assert!(mod_only.need_win);
+        assert_eq!(mod_only.main_vk, None);
+
+        let combo = parse_ptt_hotkey_spec("Ctrl+Alt+Space");
+        assert!(combo.need_ctrl);
+        assert!(combo.need_alt);
+        assert_eq!(combo.main_vk, Some(0x20));
     }
 
     #[test]

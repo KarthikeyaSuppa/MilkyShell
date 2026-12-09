@@ -20,3 +20,6 @@ Thumbs.db
 __pycache__/
 *.pyc
 .venv/
+
+# Local architectural reference copy
+Larkyn-0.2.3/

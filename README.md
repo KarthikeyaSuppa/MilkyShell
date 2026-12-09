@@ -1,18 +1,27 @@
-# MilkyShell (`v2.1.0`)
+# MilkyShell (`v3.0.0`)
 
-A lightweight, native-speed Windows 11 desktop shell overlay, smart workspace, and **local-first Smartwatch AI assistant** built with **Tauri v2**, **Rust (Win32 / WinRT / WASAPI)**, **React 19**, **TypeScript**, and **Framer Motion**.
+A lightweight, native-speed Windows 11 desktop shell overlay, smart workspace, and **hybrid local-first Desktop AI assistant** built with **Tauri v2**, **Rust (Win32 / WinRT / WASAPI / SQLite WAL+FTS5)**, **React 19**, **TypeScript**, and **Framer Motion**.
 
-![MilkyShell v2.1.0 Desktop Overview](docs/images/milkyshell-desktop.png)
+![MilkyShell Desktop Overview](docs/images/milkyshell-desktop.png)
 
 ---
 
-## Highlights (v2.0 → v2.1.0)
+## Highlights (v2.1 → v3.0.0)
 
-### What's New After v2.0
-- **MilkyWatch Smartwatch AI (`v2.0` + `v2.1.0`)** — Compact smartwatch-inspired AI card right below **Web Shortcuts** with three faces (**Chat**, **Tools History & Policy**, **Modes & Vitals**) plus an expandable **MilkyWatch AI Cockpit** modal. Powered locally by **Ollama** (`qwen3.5:2b` / `qwen3.5:0.8b`) with streaming responses, **34 desktop/UI tool schemas**, inline tool execution badges, and a **3-tier Safety Gate** (`Allow / Deny` prompt + `assistant_audit.jsonl`).
-- **Hands-Free Wake Word & Multi-Device Native Voice Capture (`v2.1.0`)** — Built-in **Windows WASAPI capture (`voice.rs`)** with automatic device priority across **Bluetooth headsets (`Hands-Free AG / LE Audio`), wired 3.5mm/USB earphones, USB mics, and system audio drivers**, 16 kHz resampling, adaptive noise-floor VAD, live RMS voice meter, and **persistent offline Windows SAPI recognition** (plus optional `faster-whisper` Python sidecar acceleration). Supports **`"Wake up Milky"`** *(recommended default)* and **`"Wake up Daddy"`** with an armed follow-up command window.
-- **Accurate Everyday Date & Time (`v2.1.0`)** — Backed natively by Win32 `GetLocalTime()` (`read_local_datetime`), eliminating UTC `toISOString()` midnight-offset bugs, keeping the **Top-Gap Clock** synced across PC sleep/resume, auto-advancing **Glossy Calendar** cleanly across midnight/month boundaries, and deterministically routing natural date/time questions so the assistant always reads today's exact weekday, date, year, and time.
-- **Calendar Events, Sticky Notes CRUD & Bottom Dock Pinning** — Create, edit, and delete **Calendar reminders** (`"today"`, `"tomorrow"`, weekdays) and **Sticky Notes** (`Pinned`, `Work`, `Ideas`) by voice, chat, or `/cmd` shortcuts, plus open and **Pin / Unpin apps directly to the Bottom Dock** (`/openpin`, `/pin`, `/unpin`, `/dock`) with native Win32 icon extraction.
+### What's New in `v3.0.0`
+- **SQLite (`WAL` + `FTS5`) Crash-Safe Persistence & React Error Boundaries (`db.rs`, `ErrorBoundary.tsx`)** — Migrated notes, reminders, layouts, widget storage/version vault, personal vocabulary, and audit logs cleanly to local SQLite with automatic JSON migration and FTS5 full-text triggers.
+- **Safety & System Guardrails (`guardrails.rs`)** — Global **`Ctrl+Alt+Shift+Esc` Panic Hotkey** (hides overlay, unloads Ollama VRAM via `keep_alive: 0`, restores taskbar/`explorer.exe`), 15-second double-crash **Safe Layout Mode**, smart **Fullscreen / Gaming Freeze Guard** (`SHQueryUserNotificationState` + `!is_zoomed && !has_caption` check so maximized browser windows keep the Bottom Dock intact), and a strict **3-Tier Execution Gate** (**Green** Auto-Run / **Yellow** Confirmation Modal / **Red** Hard-Blocked).
+- **Hybrid AI Router, Multi-Provider Coder & Hardware Auto-Detect (`assistant.rs`, `AssistantExpandedModal.tsx`)** — Auto-detects CPU cores, RAM, and GPU VRAM (`sysinfo`, `nvml-wrapper`, DXGI fallback) with 1-Click presets and 4 independent model slots (**Ears STT**, **Brain LLM**, **Voice TTS**, **Widget Coder**), **45 structured desktop/UI tool schemas**, **Personal Vocabulary**, configurable **Push-to-Talk hotkey recorder**, **Dedicated Coding API presets** (Google Gemini AI Studio, OpenRouter `:free`, Cerebras, Mistral, Groq Cloud kept separately, and Local Ollama) scrubbed by a **Rust Regex Secret Scanner**, and a built-in **Desktop Tools & Guide** tab inside Settings.
+- **Zero-VRAM Loopback Whisper Sidecar & SAPI Guard (`voice.rs`, `assistant-sidecar/server.py`)** — Auto-starts local `faster-whisper` (`base.en` `int8` CPU) on `127.0.0.1:8765`, auto-wakes Ollama on voice commands, safely guards missing Windows SAPI recognizers, and routes Bluetooth/earphone/driver microphones reliably.
+- **`DOG` Sandboxed Widget Dock, Quarantined Gmail, Notes Images & Shell Controls** —
+  - **`DOG` (1x Square / 2x Wide) Widget Dock (`SmartwatchDockWidget.tsx`)**: 4-way swipe (`trackpad` / `PgUp` / `PgDn`) vibe-coded `<iframe sandbox="allow-scripts">` micro-app deck with robust HTML fence/truncation recovery (`max_tokens >= 4096`), 3-version Rollback Vault & SQLite Data Diode (`widget_storage`).
+  - **Sticky Notes Images & Right-Click Menu (`StickyNotesHub.tsx`, `FloatingStickyNote.tsx`, `noteImages.ts`)**: Bottom thumbnail image strip (`Ctrl+V` / drag-drop / file picker) below `<textarea>`, uncluttered headers with note actions moved to right-click context menu, plus Blue/Green swap dots linking **Notes ↔ Quarantined Read-Only Gmail (`gmail.rs`, `tools: []`)**.
+  - **Windows 11 Shell Polish, Power Timer & DPI Scaling**: Top-middle **Power Timer (`shutdown -s -t 3600` / `-f` / Sleep / `shutdown -a`)** centered modal, persistent native taskbar hide lock with top-right **Eye** toggle next to Date & Time, race-free `Ctrl+Alt+Q` taskbar restore, DPI-responsive scaling (`Bottom Dock`, `Widgets`, `Alt+Tab Switcher`), **Notifications Center (`notifications.rs`)**, arrow-free Start Menu `.lnk` + UWP `SystemSettings.exe` icon resolution, and right-click **`Win+X` menu** on Start.
+
+### Earlier Core Milestones (`v2.0` + `v2.1.0`)
+- **MilkyWatch Smartwatch AI (`v2.0` + `v2.1.0`)** — Compact smartwatch-inspired AI card right below **Web Shortcuts** with three faces (**Chat**, **Tools History & Policy**, **Modes & Vitals**) plus an expandable **MilkyWatch AI Cockpit** modal. Powered locally by **Ollama** (`qwen3.5:2b` / `qwen3.5:0.8b`) with streaming responses, inline tool execution badges, and a **Safety Gate** (`Allow / Deny` prompt + `audit_logs`).
+- **Hands-Free Wake Word & Multi-Device Native Voice Capture (`v2.1.0`)** — Built-in **Windows WASAPI capture (`voice.rs`)** with automatic device priority across **Bluetooth headsets (`Hands-Free AG / LE Audio`), wired 3.5mm/USB earphones, USB mics, and system audio drivers**, 16 kHz resampling, adaptive noise-floor VAD, live RMS voice meter, and **`"Wake up Milky"`** *(recommended default)* / **`"Wake up Daddy"`** armed command capture.
+- **Accurate Everyday Date & Time (`v2.1.0`)** — Backed natively by Win32 `GetLocalTime()` (`read_local_datetime`), keeping **Top-Gap Clock** and **Glossy Calendar** synced across sleep/resume and midnight rollovers.
 - **Built-In GitHub Auto-Updater (`v2.1.0`)** — Automatically checks [GitHub Releases](https://github.com/KarthikeyaSuppa/MilkyShell/releases) for newer versions and downloads/launches verified `.msi` / `-setup.exe` updates cleanly from **Start Menu → Settings (`⚙`)** or **MilkyWatch Cockpit → Resources**.
 
 ### Core Desktop Shell Workspace
@@ -72,14 +81,14 @@ Another Windows PC **does not need Node.js, Rust, Python, or Visual Studio** onc
   *(On Windows 10, Tauri's NSIS/MSI installer automatically ensures WebView2 Runtime is installed.)*
 
 ### Option A: Download Prebuilt Installer / Auto-Update (Recommended)
-1. Download the latest `MilkyShell_2.1.0_x64-setup.exe` or `MilkyShell_2.1.0_x64_en-US.msi` from [GitHub Releases](https://github.com/KarthikeyaSuppa/MilkyShell/releases).
+1. Download the latest `MilkyShell_3.0.0_x64-setup.exe` or `MilkyShell_3.0.0_x64_en-US.msi` from [GitHub Releases](https://github.com/KarthikeyaSuppa/MilkyShell/releases).
 2. Or build installers locally with:
 ```powershell
 npm run tauri build
 ```
 Tauri outputs native Windows packages under `src-tauri/target/release/bundle/`:
-- **NSIS Setup Installer**: `src-tauri/target/release/bundle/nsis/MilkyShell_2.1.0_x64-setup.exe`
-- **Windows MSI Installer**: `src-tauri/target/release/bundle/msi/MilkyShell_2.1.0_x64_en-US.msi`
+- **NSIS Setup Installer**: `src-tauri/target/release/bundle/nsis/MilkyShell_3.0.0_x64-setup.exe`
+- **Windows MSI Installer**: `src-tauri/target/release/bundle/msi/MilkyShell_3.0.0_x64_en-US.msi`
 - **Direct Executable**: `src-tauri/target/release/milkyshell.exe`
 
 Once installed, open **Start Menu → Settings (`⚙`)** or **MilkyWatch Cockpit → Resources** anytime to **Check Updates** and install new GitHub Releases in one click.
@@ -105,7 +114,9 @@ Once installed, open **Start Menu → Settings (`⚙`)** or **MilkyWatch Cockpit
 | **Show Desktop / Minimize Open Apps** | Click the **Monitor** button on the right side of the bottom pill dock |
 | **Background Apps & Hidden Tasks** | Click the **`^`** chevron in the bottom dock |
 | **Pin / Unpin / Focus / Close Dock Apps** | Right-click any app icon in the bottom dock, use Start Menu, or ask AI |
-| **Temporarily show Windows taskbar** | Click the **Eye** icon on the right side of the bottom dock |
+| **Right-Click Windows `Win+X` Menu** | Right-click the **Start** icon in the bottom dock (`Terminal`, `Task Manager`, `Settings`, `Device Manager`, etc.) |
+| **Temporarily show/hide Windows taskbar** | Click the **Eye** icon in the top-right HUD beside Date & Time |
+| **Panic Hotkey / Safe Escape** | Press `Ctrl + Alt + Shift + Esc` to immediately restore Explorer/taskbar & unload Ollama VRAM |
 | **Reload / Quit & Restore Taskbar** | `Ctrl + Alt + R` to reload · `Ctrl + Alt + Q` (or Tray menu) to restore taskbar & quit |
 
 ### AI Watch Quick `/cmd` Shortcuts *(Instant Even Offline)*
@@ -197,33 +208,42 @@ MilkyShell/
 │   │   ├── DesktopCanvas.tsx    # Bottom layer: TopGapHud, 4-column widgets, AI Watch & floating notes
 │   │   ├── ShellOverlay.tsx     # Topmost cursor-hit-tested pill dock, Quick Settings & Switcher
 │   │   ├── AssistantWatchWidget.tsx # Compact Smartwatch AI widget (Chat / Tools / Modes + Mic meter)
-│   │   ├── AssistantExpandedModal.tsx # Lazy-loaded AI Cockpit (Trace, Ollama, Mic Routing, Updater, 8-Phase)
-│   │   ├── TopGapHud.tsx        # Top-left background opacity slider + Power + OS-synced live Date/Clock
-│   │   ├── StickyNotesHub.tsx   # Categorized notes, Always-On focus mode & Auto-Arrange trigger
-│   │   ├── GlossyCalendar.tsx   # Month calendar with midnight/sleep rollover & per-day schedule
-│   │   ├── ModularWidgets.tsx   # Swappable Quick Folders / Focus Timer / Wallpaper / Apps slots
-│   │   ├── StartMenuPopover.tsx # Start Menu app scanner, dock pin toggles, Autostart & Updates
-│   │   ├── QuickSettingsPopover.tsx # 2-page Windows 11 radios, brightness, volume & battery control center
-│   │   ├── WindowSwitcherOverlay.tsx # Global Alt+Tab switcher & SetWindowPos auto-tiling controls
-│   │   └── BootCurtain.tsx      # Milk-white "hello" startup overlay
+│   │   ├── AssistantExpandedModal.tsx # Lazy-loaded AI Cockpit (Trace, Resources, Groq Playground, Tools Guide)
+│   │   ├── SmartwatchDockWidget.tsx   # DOG 1x/2x swipeable <iframe sandbox="allow-scripts"> micro-app deck
+│   │   ├── NotificationsPopover.tsx   # Windows toast notifications flyout panel
+│   │   ├── ErrorBoundary.tsx          # Per-widget crash isolation boundary
+│   │   ├── TopGapHud.tsx              # Top-left opacity + Power; top-right Date/Clock + Taskbar Eye toggle
+│   │   ├── StickyNotesHub.tsx         # Categorized notes, bottom image strip, right-click menu & Notes/Mail swap dots
+│   │   ├── FloatingStickyNote.tsx     # Popped-out always-on-top note with right-click menu & bottom image strip
+│   │   ├── GlossyCalendar.tsx         # Month calendar with midnight/sleep rollover & per-day schedule
+│   │   ├── ModularWidgets.tsx         # Swappable Quick Folders / Focus Timer / Wallpaper / Apps slots
+│   │   ├── StartMenuPopover.tsx       # Start Menu app scanner, Win+X menu, Autostart & Updates
+│   │   ├── QuickSettingsPopover.tsx   # 2-page Windows 11 radios, brightness, volume & battery control center
+│   │   ├── WindowSwitcherOverlay.tsx  # Global Alt+Tab switcher & SetWindowPos auto-tiling controls
+│   │   └── BootCurtain.tsx            # Milk-white "hello" startup overlay
 │   ├── hooks/
-│   │   └── useMilkyAssistant.ts # Ollama loop, Safety Gate, voice events, TTS echo-guard & updater hook
+│   │   └── useMilkyAssistant.ts       # Ollama/Groq hybrid loop, Safety Gate, voice events & updater hook
 │   ├── lib/
-│   │   ├── assistantTools.ts    # 34 JSON-schema tools, deterministic date/time router & direct /cmd parser
-│   │   ├── glassStyle.ts        # Background-only frosted glass & backdrop-filter CSS generator
-│   │   └── tauri.ts             # Typed Tauri IPC wrappers & browser preview fallbacks
-│   └── types/shell.ts           # Shared TypeScript interfaces
-└── src-tauri/                   # Rust + Tauri v2 native Windows backend
+│   │   ├── assistantTools.ts          # 45 JSON-schema tools, deterministic date/time router & /cmd parser
+│   │   ├── glassStyle.ts              # Background-only frosted glass & backdrop-filter CSS generator
+│   │   ├── noteImages.ts              # Client-side image compression/data URL helper for Sticky Notes
+│   │   └── tauri.ts                   # Typed Tauri IPC wrappers & browser preview fallbacks
+│   └── types/shell.ts                 # Shared TypeScript interfaces
+└── src-tauri/                         # Rust + Tauri v2 native Windows backend
     ├── src/
-    │   ├── lib.rs               # Dual-window setup (HWND_BOTTOM / TOPMOST), hit-testing, tray & hotkeys
-    │   ├── assistant.rs         # Loopback Ollama streaming client, 3-tier Safety Gate & JSONL export
-    │   ├── voice.rs             # Native WASAPI audio capture (BT/Headset/Driver), VAD & SAPI/Sidecar STT
-    │   ├── updater.rs           # GitHub Releases version check & verified MSI/setup self-updater
-    │   ├── state.rs             # Persistent state schema & unit tests
-    │   ├── apps.rs              # Win32 .lnk/.exe icon extraction & Start Menu discovery
-    │   ├── windows_mgr.rs       # Open desktop window enumeration, Alt+Tab LL hook & auto-tiling
-    │   ├── media.rs             # Windows GSMTC live media playback & album art bridge
-    │   └── system.rs            # Win32 GetLocalTime clock, Wi-Fi/BT radios, brightness, battery & Core Audio
+    │   ├── lib.rs                     # Dual-window setup (HWND_BOTTOM / TOPMOST), taskbar lock, tray & hotkeys
+    │   ├── db.rs                      # SQLite WAL + FTS5 persistence, auto-migration & audit/widget stores
+    │   ├── guardrails.rs              # Panic hotkey, 15s Safe Layout Mode & fullscreen/game freeze guard
+    │   ├── gmail.rs                   # Quarantined Read-Only Gmail OAuth & local summarization bridge
+    │   ├── notifications.rs           # Native Windows UI Notification listener
+    │   ├── assistant.rs               # Loopback Ollama + Groq router, Regex Secret Scanner & 3-tier Gate
+    │   ├── voice.rs                   # Native WASAPI audio capture, SAPI guard & Whisper sidecar lifecycle
+    │   ├── updater.rs                 # GitHub Releases version check & verified MSI/setup self-updater
+    │   ├── state.rs                   # Persistent state schema, StickyNote images & unit tests
+    │   ├── apps.rs                    # Win32 IShellLinkW .lnk / UWP icon extraction & Start Menu discovery
+    │   ├── windows_mgr.rs             # Open window enumeration, UWP CoreWindow PIDs, Alt+Tab hook & auto-tiling
+    │   ├── media.rs                   # Windows GSMTC live media playback & album art bridge
+    │   └── system.rs                  # Win32 GetLocalTime clock, Wi-Fi/BT radios, brightness, battery & Core Audio
     ├── Cargo.toml
     └── tauri.conf.json
 ```
@@ -231,6 +251,13 @@ MilkyShell/
 ---
 
 ## Feature & Fix Changelog
+
+### `v3.0.0` — SQLite WAL+FTS5, Guardrails, Hybrid Groq Router, `DOG` Dock, Notes Images & Shell Polish
+- [x] **SQLite WAL + FTS5 Engine & Guardrails (`db.rs`, `guardrails.rs`)** — Crash-safe persistence (`WAL` + synchronized `FTS5`), 15s double-crash **Safe Layout Mode**, `Ctrl+Alt+Shift+Esc` Panic Hotkey, **Fullscreen Freeze Guard** (distinguishing true exclusive fullscreen from maximized Chrome), and strict Green/Yellow/Red execution tiers.
+- [x] **Hardware Auto-Detect, 4-Slot Model Manager & Hybrid Groq Router (`assistant.rs`, `AssistantExpandedModal.tsx`)** — Auto GPU/RAM detection, Personal Vocabulary, configurable Push-to-Talk hotkey recorder, live Groq model dropdown + Base URL + Playground Test, Regex Secret Scanner, 45 tool schemas, and built-in **Desktop Tools & Guide** settings tab.
+- [x] **Voice Sidecar Auto-Start & SAPI Resilience (`voice.rs`, `assistant-sidecar/server.py`)** — Loopback `faster-whisper` (`base.en` `int8` CPU) auto-lifecycle, Ollama auto-wake on voice, and Windows SAPI installed-recognizer guard.
+- [x] **`DOG` 1x/2x Sandboxed Dock, Quarantined Gmail, Notes Images & Context Menu** — 4-way swipe + `PgUp`/`PgDn` `<iframe sandbox="allow-scripts">` cards with 3-version Rollback Vault, Quarantined Read-Only Gmail (`gmail.rs`) swapped via Blue/Green dots in Notes, bottom-strip sticky note images (`noteImages.ts`), and right-click note action menus.
+- [x] **Taskbar Lock, Notifications, Start `Win+X` Menu & Arrow-Free Icons** — Persistent Windows taskbar hide lock with top-right Eye toggle, Windows Notification Center (`notifications.rs`), Start button right-click `Win+X` menu, COM `IShellLinkW` arrow-free `.lnk` extraction, and `SystemSettings.exe` + UWP `CoreWindow` icon resolution.
 
 ### `v2.1.0` — Native Multi-Device Voice, Everyday Clock Accuracy, Dock Pinning & Auto-Updater
 - [x] **Native WASAPI Voice Capture & Bluetooth/Earphone Support (`voice.rs`)** — Replaced unreliable WebView2 `webkitSpeechRecognition` with shared-mode Win32 WASAPI audio capture + `IMMDeviceEnumerator` endpoint routing prioritizing Bluetooth headsets and wired earphones over virtual drivers, hot-plug re-binding, 16 kHz resampling, DC-filter + AGC gain normalization, live RMS level telemetry, and an offline persistent Windows SAPI recognizer + `faster-whisper` `/stt/transcribe_bytes` hook.

@@ -35,6 +35,7 @@ export interface StickyNote {
   height: number;
   zIndex: number;
   updatedAt: number;
+  images?: string[];
 }
 
 export interface DockAppItem {
@@ -64,6 +65,7 @@ export type WidgetKey =
   | "sticky-notes"
   | "calendar"
   | "bottom-right"
+  | "smartwatch-dock"
   | "bottom-dock";
 
 export type TransparencyWidgetId = "all" | WidgetKey;
@@ -94,9 +96,50 @@ export interface OpenWindowInfo {
   title: string;
   processName: string;
   exePath: string;
+  windowClass: string;
   iconDataUrl: string | null;
   isMinimized: boolean;
   isForeground: boolean;
+  progressPercent?: number | null;
+  progressLabel?: string | null;
+  isTransferDialog?: boolean;
+}
+
+export interface WifiNetworkItem {
+  ssid: string;
+  signalQuality: number;
+  isConnected: boolean;
+  securityEnabled: boolean;
+  profileName: string;
+}
+
+export interface BluetoothDeviceItem {
+  id: string;
+  name: string;
+  isConnected: boolean;
+}
+
+export interface WindowsNotificationItem {
+  id: number;
+  appName: string;
+  title: string;
+  body: string;
+  timestampMs: number;
+}
+
+export interface NotificationsSnapshot {
+  supported: boolean;
+  accessStatus: "allowed" | "denied" | "unspecified" | "unsupported";
+  items: WindowsNotificationItem[];
+  error: string | null;
+}
+
+export interface FullscreenGuardEvent {
+  isExclusiveFullscreen: boolean;
+  isCoveringDock: boolean;
+  foregroundTitle: string;
+  qunsState: string;
+  unloadTriggered: boolean;
 }
 
 export interface MediaSessionInfo {
@@ -116,6 +159,10 @@ export interface SystemStatusInfo {
   bluetoothSupported: boolean;
   bluetoothEnabled: boolean;
   energySaverActive: boolean;
+  airplaneMode: boolean;
+  nightLightEnabled: boolean;
+  mobileHotspotEnabled: boolean;
+  liveCaptionsActive: boolean;
   brightnessSupported: boolean;
   brightnessPercent: number;
   hasBattery: boolean;
@@ -198,6 +245,163 @@ export interface AssistantConfig {
   allowlistedApps: string[];
   confirmOverrides: Record<string, boolean>;
   customSystemPrompt: string;
+  modelPreset?: string;
+  earsModel?: string;
+  voiceModel?: string;
+  widgetCoderModel?: string;
+  temperature?: number;
+  topP?: number;
+  maxTokens?: number;
+  pttHotkey?: string;
+  pttBehavior?: "hold" | "toggle";
+  allowFullscreenPttPill?: boolean;
+  personalVocabulary?: string[];
+  allowlistedDirectories?: string[];
+  groqBaseUrl?: string;
+  groqApiKey?: string;
+  coderProvider?: string;
+  coderBaseUrl?: string;
+  coderApiKey?: string;
+  gmailClientId?: string;
+  gmailAccessToken?: string;
+  gmailRefreshToken?: string;
+}
+
+export interface CrashBootStatus {
+  bootId: number;
+  safeLayoutMode: boolean;
+  recentCrashCount: number;
+  reason: string | null;
+}
+
+export interface DetectedHardwareProfile {
+  cpuBrand: string;
+  physicalCores: number;
+  logicalCores: number;
+  ramTotalMb: number;
+  ramUsedMb: number;
+  ramFreeMb: number;
+  gpuName: string;
+  vramTotalMb: number;
+  vramUsedMb: number;
+  vramFreeMb: number;
+  gpuUtilPct: number;
+  detectionBackend: string;
+  recommendedPreset: "ultra-light" | "balanced-4gb" | "standard-8gb" | "power-24gb";
+  recommendedSummary: string;
+}
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  message: string;
+  models: string[];
+}
+
+export interface WidgetLayoutEntry {
+  widgetId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible: boolean;
+  slotZone: string;
+  extraJson: Record<string, unknown>;
+  updatedAt: number;
+}
+
+export interface SpaceDockSite {
+  id: string;
+  title: string;
+  url: string;
+}
+
+export interface SpaceDockWorkspace {
+  id: string;
+  sortOrder: number;
+  name: string;
+  sites: SpaceDockSite[];
+  focusMinutes: number;
+  updatedAt: number;
+}
+
+export interface SafeFileEntry {
+  name: string;
+  path: string;
+  sizeBytes: number;
+  isDir: boolean;
+}
+
+export interface SafeCreateFileSpec {
+  folder: string;
+  filename: string;
+  content: string;
+}
+
+export interface SafeCreateFileResult {
+  createdPaths: string[];
+  totalBytes: number;
+}
+
+export interface TempCleanResult {
+  tempDir: string;
+  filesDeleted: number;
+  bytesFreedMb: number;
+  skippedLockedCount: number;
+}
+
+export interface GmailMessageSummary {
+  id: string;
+  from: string;
+  subject: string;
+  date: string;
+  snippet: string;
+  unread: boolean;
+}
+
+export interface GmailQuarantinedSummaryResult {
+  summary: string;
+  emailCount: number;
+  toolsEnabled: boolean;
+  modelUsed: string;
+}
+
+export interface WidgetCodeVersion {
+  widgetId: string;
+  version: number;
+  htmlCode: string;
+  prompt: string;
+  createdAt: number;
+}
+
+export interface CustomWidgetRecord {
+  id: string;
+  sortOrder: number;
+  title: string;
+  allowInternet: boolean;
+  activeVersion: number;
+  isEnabled: boolean;
+  slotSpan: 1 | 2;
+  updatedAt: number;
+  htmlCode: string;
+  versions: WidgetCodeVersion[];
+}
+
+export interface GroqCoderResponse {
+  htmlCode: string;
+  rawContent: string;
+  modelUsed: string;
+  redactedSecretsCount: number;
+  redactedCategories: string[];
+  usedFallbackLocal: boolean;
+}
+
+export interface PowerCountdownStatus {
+  active: boolean;
+  kind: "none" | "shutdown" | "sleep";
+  force: boolean;
+  totalSeconds: number;
+  secondsRemaining: number;
+  commandPreview: string;
 }
 
 export interface AudioInputDeviceInfo {
@@ -221,7 +425,7 @@ export interface VoiceTelemetryEvent {
 }
 
 export interface VoiceTranscriptEvent {
-  kind: "command" | "armed";
+  kind: "command" | "armed" | "heard";
   text: string;
   rawText: string;
   wakeMatched: boolean;

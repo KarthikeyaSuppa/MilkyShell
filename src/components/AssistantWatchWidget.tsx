@@ -73,6 +73,8 @@ interface AssistantWatchWidgetProps {
   audioDevices: AudioInputDeviceInfo[];
   voiceTelemetry: VoiceTelemetryEvent;
   pttActive: boolean;
+  lastHeardSpeech?: string | null;
+  onClearLastHeard?: () => void;
   bgOpacity: number;
   isSelectedForTransparency: boolean;
   onSelectForTransparency: () => void;
@@ -104,6 +106,8 @@ export function AssistantWatchWidget({
   audioDevices,
   voiceTelemetry,
   pttActive,
+  lastHeardSpeech,
+  onClearLastHeard,
   bgOpacity,
   isSelectedForTransparency,
   onSelectForTransparency,
@@ -856,6 +860,63 @@ export function AssistantWatchWidget({
                   }}
                 />
               </div>
+            </div>
+          )}
+
+          {lastHeardSpeech && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 6,
+                padding: "4px 8px",
+                borderRadius: 12,
+                background: "rgba(56, 189, 248, 0.14)",
+                border: "1px solid rgba(56, 189, 248, 0.35)",
+                fontSize: 9.5,
+                color: "#e0f2fe",
+                flexShrink: 0,
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  const cmd = lastHeardSpeech;
+                  onClearLastHeard?.();
+                  void onSendPrompt(cmd);
+                }}
+                title="Click to send spoken text directly to AI"
+                style={{
+                  border: "none",
+                  background: "transparent",
+                  color: "inherit",
+                  padding: 0,
+                  textAlign: "left",
+                  cursor: "pointer",
+                  flex: 1,
+                  minWidth: 0,
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
+                Heard: &ldquo;{lastHeardSpeech}&rdquo; · tap to send
+              </button>
+              <button
+                type="button"
+                onClick={() => onClearLastHeard?.()}
+                style={{
+                  border: "none",
+                  background: "transparent",
+                  color: "rgba(255,255,255,0.7)",
+                  cursor: "pointer",
+                  padding: 0,
+                  display: "flex",
+                }}
+              >
+                <X size={10} />
+              </button>
             </div>
           )}
 

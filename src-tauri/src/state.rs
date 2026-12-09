@@ -35,6 +35,8 @@ pub struct StickyNote {
     pub height: f64,
     pub z_index: i32,
     pub updated_at: u64,
+    #[serde(default)]
+    pub images: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,6 +108,7 @@ pub fn default_notes() -> Vec<StickyNote> {
             height: 220.0,
             z_index: 1,
             updated_at: 1_764_420_000_000,
+            images: Vec::new(),
         },
         StickyNote {
             id: "note-ideas".to_string(),
@@ -123,6 +126,7 @@ pub fn default_notes() -> Vec<StickyNote> {
             height: 220.0,
             z_index: 2,
             updated_at: 1_764_420_000_000,
+            images: Vec::new(),
         },
     ]
 }

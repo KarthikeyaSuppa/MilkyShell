@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { AnimatePresence, motion } from "framer-motion";
-import { Layers, Power, RotateCcw, SlidersHorizontal } from "lucide-react";
-import { getLocalDateTime, isTauriRuntime } from "../lib/tauri";
-import { TransparencyWidgetId } from "../types/shell";
+import { Eye, EyeOff, Layers, Moon, Power, RotateCcw, SlidersHorizontal, Timer } from "lucide-react";
+import { getLocalDateTime, isTauriRuntime, toggleNativeTaskbar } from "../lib/tauri";
+import { PowerCountdownStatus, TransparencyWidgetId } from "../types/shell";
 import { PowerMenuList } from "./PowerMenuList";
 
 const SPRING_SPEC = { type: "spring" as const, stiffness: 380, damping: 28 };
@@ -17,27 +18,57 @@ export interface TopGapTarget {
 interface TopGapHudProps {
   bootComplete: boolean;
   target: TopGapTarget;
+  powerTimerStatus: PowerCountdownStatus | null;
+  onOpenPowerTimer: () => void;
   onToggleMode: () => void;
   onSliderChange: (opacity: number) => void;
   onResetOpacity: () => void;
 }
 
+function formatCountdownClock(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+  }
+  return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+}
+
 /**
  * Top-gap desktop bar rendered inside DesktopCanvas (--top-gap height).
  * Houses the background transparency slider + Power options on the left,
- * and live day/date/time on the right, staying behind OS app windows.
+ * dedicated Shutdown/Sleep Countdown trigger in the top middle,
+ * and live day/date/time + taskbar Eye toggle on the right.
  */
 export function TopGapHud({
   bootComplete,
   target,
+  powerTimerStatus,
+  onOpenPowerTimer,
   onToggleMode,
   onSliderChange,
   onResetOpacity,
 }: TopGapHudProps) {
   const [now, setNow] = useState(() => new Date());
   const [powerOpen, setPowerOpen] = useState(false);
+  const [taskbarVisible, setTaskbarVisible] = useState(false);
   const clockOffsetMsRef = useRef(0);
   const lastWallTickRef = useRef(Date.now());
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | undefined;
+    void listen<boolean>("milkyshell:native-taskbar-changed", (ev) => {
+      if (typeof ev.payload === "boolean") {
+        setTaskbarVisible(ev.payload);
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => unlisten?.();
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -116,13 +147,14 @@ export function TopGapHud({
       style={{
         position: "fixed",
         top: 0,
-        left: 18,
-        right: 18,
+        left: "clamp(10px, 1.2vw, 18px)",
+        right: "clamp(10px, 1.2vw, 18px)",
         height: "var(--top-gap)",
         zIndex: 25,
-        display: "flex",
+        display: "grid",
+        gridTemplateColumns: "1fr auto 1fr",
         alignItems: "center",
-        justifyContent: "space-between",
+        gap: 10,
         pointerEvents: "none",
       }}
     >
@@ -294,53 +326,162 @@ export function TopGapHud({
         </div>
       </div>
 
-      {/* Top-Right Gap Pill: Day, Date & Live Time */}
-      <motion.div
-        initial={{ opacity: 0, y: -8 }}
-        animate={bootComplete ? { opacity: 1, y: 0 } : { opacity: 0, y: -8 }}
-        transition={SPRING_SPEC}
-        title={fullDateTooltip}
-        className="glossy-panel-dark"
+      {/* Top-Middle Group: Dedicated Shutdown / Sleep Countdown Timer Trigger */}
+      <div
         style={{
-          pointerEvents: bootComplete ? "auto" : "none",
-          height: 26,
-          borderRadius: 999,
-          padding: "0 12px",
           display: "flex",
-          alignItems: "center",
-          gap: 8,
+          justifyContent: "center",
+          pointerEvents: "none",
         }}
       >
-        <span
+        <motion.button
+          initial={{ opacity: 0, y: -8 }}
+          animate={bootComplete ? { opacity: 1, y: 0 } : { opacity: 0, y: -8 }}
+          transition={SPRING_SPEC}
+          onClick={onOpenPowerTimer}
+          title={
+            powerTimerStatus?.active
+              ? `${powerTimerStatus.commandPreview} · Click to modify or abort (shutdown -a)`
+              : "Schedule Shutdown / Sleep Countdown (shutdown -s -t / -f / -a)"
+          }
+          className="glossy-panel-dark"
           style={{
-            fontSize: 11,
-            fontWeight: 620,
-            color: "rgba(255,255,255,0.78)",
-            letterSpacing: "0.01em",
+            pointerEvents: bootComplete ? "auto" : "none",
+            height: 26,
+            borderRadius: 999,
+            padding: "0 11px",
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            color: powerTimerStatus?.active
+              ? powerTimerStatus.kind === "sleep"
+                ? "#93c5fd"
+                : "#fca5a5"
+              : "rgba(255,255,255,0.92)",
+            background: powerTimerStatus?.active
+              ? powerTimerStatus.kind === "sleep"
+                ? "rgba(59, 130, 246, 0.28)"
+                : "rgba(239, 68, 68, 0.28)"
+              : undefined,
+            borderColor: powerTimerStatus?.active
+              ? powerTimerStatus.kind === "sleep"
+                ? "rgba(96, 165, 250, 0.62)"
+                : "rgba(248, 113, 113, 0.65)"
+              : "rgba(255, 255, 255, 0.24)",
+            fontSize: 10.5,
+            fontWeight: 680,
+            cursor: "pointer",
+            whiteSpace: "nowrap",
           }}
         >
-          {dateDayStr}
-        </span>
-        <span
+          {powerTimerStatus?.active && powerTimerStatus.kind === "sleep" ? (
+            <Moon size={11} />
+          ) : (
+            <Timer size={11} />
+          )}
+          <span>
+            {powerTimerStatus?.active
+              ? `${powerTimerStatus.kind === "sleep" ? "Sleep" : powerTimerStatus.force ? "Force Off" : "Shutdown"} · ${formatCountdownClock(powerTimerStatus.secondsRemaining)}`
+              : "Power Timer"}
+          </span>
+        </motion.button>
+      </div>
+
+      {/* Top-Right Group: Day, Date & Live Time + Native Taskbar Hide/Unhide Eye Toggle */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "flex-end",
+          gap: 6,
+          pointerEvents: "none",
+        }}
+      >
+        <motion.div
+          initial={{ opacity: 0, y: -8 }}
+          animate={bootComplete ? { opacity: 1, y: 0 } : { opacity: 0, y: -8 }}
+          transition={SPRING_SPEC}
+          title={fullDateTooltip}
+          className="glossy-panel-dark"
           style={{
-            width: 3,
-            height: 3,
-            borderRadius: "50%",
-            background: "rgba(255,255,255,0.45)",
+            pointerEvents: bootComplete ? "auto" : "none",
+            height: 26,
+            borderRadius: 999,
+            padding: "0 12px",
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
           }}
-        />
-        <span
+        >
+          <span
+            style={{
+              fontSize: 11,
+              fontWeight: 620,
+              color: "rgba(255,255,255,0.78)",
+              letterSpacing: "0.01em",
+            }}
+          >
+            {dateDayStr}
+          </span>
+          <span
+            style={{
+              width: 3,
+              height: 3,
+              borderRadius: "50%",
+              background: "rgba(255,255,255,0.45)",
+            }}
+          />
+          <span
+            style={{
+              fontFamily: "var(--font-mono)",
+              fontSize: 11.5,
+              fontWeight: 700,
+              color: "#ffffff",
+              fontVariantNumeric: "tabular-nums",
+            }}
+          >
+            {timeStr}
+          </span>
+        </motion.div>
+
+        <motion.button
+          initial={{ opacity: 0, y: -8 }}
+          animate={bootComplete ? { opacity: 1, y: 0 } : { opacity: 0, y: -8 }}
+          transition={SPRING_SPEC}
+          onClick={() => {
+            void toggleNativeTaskbar().then((v) => setTaskbarVisible(v));
+          }}
+          title={
+            taskbarVisible
+              ? "Hide Native Windows Taskbar"
+              : "Show Native Windows Taskbar"
+          }
+          className="glossy-panel-dark"
           style={{
-            fontFamily: "var(--font-mono)",
-            fontSize: 11.5,
-            fontWeight: 700,
+            pointerEvents: bootComplete ? "auto" : "none",
+            height: 26,
+            padding: taskbarVisible ? "0 10px" : "0 8px",
+            borderRadius: 999,
+            borderColor: taskbarVisible
+              ? "rgba(74, 222, 128, 0.55)"
+              : "rgba(255, 255, 255, 0.24)",
+            background: taskbarVisible
+              ? "rgba(34, 197, 94, 0.28)"
+              : undefined,
             color: "#ffffff",
-            fontVariantNumeric: "tabular-nums",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 5,
+            cursor: "pointer",
+            fontSize: 10.5,
+            fontWeight: 650,
           }}
         >
-          {timeStr}
-        </span>
-      </motion.div>
+          {taskbarVisible ? <EyeOff size={12} /> : <Eye size={12} />}
+          {taskbarVisible && <span>Hide Bar</span>}
+        </motion.button>
+      </div>
     </div>
   );
 }

@@ -298,11 +298,11 @@ export function WallpaperStudioWidget({
       style={{
         ...getGlassPanelStyle(bgOpacity, "light", isSelectedForTransparency),
         borderRadius: 24,
-        padding: 15,
+        padding: 13,
         display: "flex",
         flexDirection: "column",
-        gap: 11,
-        flex: 1,
+        gap: 9,
+        flex: "0 0 auto",
         minHeight: 0,
       }}
     >
@@ -446,11 +446,12 @@ export function CustomAppGridWidget({
       style={{
         ...getGlassPanelStyle(bgOpacity, "light", isSelectedForTransparency),
         borderRadius: 24,
-        padding: 15,
+        padding: 13,
         display: "flex",
         flexDirection: "column",
-        gap: 11,
-        flex: 1,
+        gap: 9,
+        flex: "0 0 auto",
+        maxHeight: 196,
         minHeight: 0,
       }}
     >

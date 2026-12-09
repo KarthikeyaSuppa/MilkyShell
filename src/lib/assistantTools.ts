@@ -13,20 +13,29 @@ import {
 } from "../types/shell";
 import { getDesktopSafeBounds } from "./autoArrange";
 import {
+  cleanOldTempFiles,
   closeWindowByHwnd,
   extractExeIcon,
+  fetchGmailMessages,
   focusWindowStrict,
   formatLocalIsoDateFromDate,
   getHardwareVitals,
   getLocalDateTime,
   getSystemStatus,
+  getWindowsNotifications,
   launchTarget,
   listBackgroundProcesses,
   listInstalledApps,
   listOpenWindows,
+  listSpaceDocks,
   mediaControlAction,
+  moveWidgetLayout,
+  safeCreateFiles,
+  safeSearchFiles,
   setSystemBrightness,
   setSystemVolume,
+  summarizeGmailQuarantined,
+  switchLayoutPreset,
   terminateBackgroundProcess,
   tileOpenWindows,
   toggleBluetooth,
@@ -34,6 +43,8 @@ import {
   toggleSystemMute,
   toggleWifi,
   executePowerAction,
+  widgetStorageGetAll,
+  widgetStorageSet,
 } from "./tauri";
 import { WALLPAPER_PRESETS } from "./wallpapers";
 
@@ -536,6 +547,136 @@ export const ASSISTANT_TOOL_CATALOG: AssistantToolDefinition[] = [
       },
       required: ["mode"],
     },
+  },
+  {
+    name: "safe_search_files",
+    label: "Search Allowed Folders",
+    category: "Info & Vitals",
+    defaultRiskTier: "safe_read",
+    description: "Search files inside allowlisted Desktop/Documents/Downloads folders.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        folder: { type: "string", description: "desktop | documents | downloads or allowed path" },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "safe_create_files",
+    label: "Create Append-Only File",
+    category: "Desktop OS",
+    defaultRiskTier: "safe_action",
+    description:
+      "Create a new text/code file (.txt/.md/.json/.html/.csv) in Desktop/Documents/Downloads without ever overwriting existing files.",
+    parameters: {
+      type: "object",
+      properties: {
+        folder: { type: "string" },
+        filename: { type: "string" },
+        content: { type: "string" },
+      },
+      required: ["filename", "content"],
+    },
+  },
+  {
+    name: "clean_old_temp_files",
+    label: "Clean 24h User Temp",
+    category: "Desktop OS",
+    defaultRiskTier: "safe_action",
+    description: "Safely delete files older than 24 hours inside user %TEMP%.",
+    parameters: { type: "object", properties: {} },
+  },
+  {
+    name: "move_widget",
+    label: "Move/Resize Widget Layout",
+    category: "MilkyShell UI",
+    defaultRiskTier: "safe_action",
+    description: "Move or show/hide a MilkyShell widget via layout.json/SQLite without touching code.",
+    parameters: {
+      type: "object",
+      properties: {
+        widgetId: { type: "string" },
+        x: { type: "number" },
+        y: { type: "number" },
+        visible: { type: "boolean" },
+      },
+      required: ["widgetId"],
+    },
+  },
+  {
+    name: "switch_layout",
+    label: "Switch Desktop Layout Preset",
+    category: "MilkyShell UI",
+    defaultRiskTier: "safe_action",
+    description: "Switch desktop layout preset ('default', 'focus', 'gaming').",
+    parameters: {
+      type: "object",
+      properties: {
+        preset: { type: "string", enum: ["default", "focus", "gaming"] },
+      },
+      required: ["preset"],
+    },
+  },
+  {
+    name: "launch_space_dock",
+    label: "Open Space Dock Workspace",
+    category: "Desktop OS",
+    defaultRiskTier: "safe_action",
+    description: "Open all websites grouped under a Space Dock workspace name.",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string" },
+      },
+      required: ["name"],
+    },
+  },
+  {
+    name: "widget_storage_read",
+    label: "Read Smartwatch Widget Data",
+    category: "Info & Vitals",
+    defaultRiskTier: "safe_read",
+    description: "Read SQLite One-Way Data Diode widget_storage for a smartwatch widget.",
+    parameters: {
+      type: "object",
+      properties: {
+        widgetId: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "widget_storage_write",
+    label: "Update Smartwatch Widget Data",
+    category: "MilkyShell UI",
+    defaultRiskTier: "safe_action",
+    description: "Write a key/value into a smartwatch widget's isolated SQLite widget_storage.",
+    parameters: {
+      type: "object",
+      properties: {
+        widgetId: { type: "string" },
+        key: { type: "string" },
+        value: {},
+      },
+      required: ["widgetId", "key", "value"],
+    },
+  },
+  {
+    name: "list_windows_notifications",
+    label: "Read Windows Notifications",
+    category: "Info & Vitals",
+    defaultRiskTier: "safe_read",
+    description: "Read active Windows toast notifications.",
+    parameters: { type: "object", properties: {} },
+  },
+  {
+    name: "summarize_gmail_inbox",
+    label: "Quarantined Gmail Summary",
+    category: "Info & Vitals",
+    defaultRiskTier: "safe_read",
+    description: "Summarize recent read-only Gmail messages using Quarantined Local LLM (tools: []).",
+    parameters: { type: "object", properties: {} },
   },
 ];
 
@@ -1385,6 +1526,134 @@ export async function executeApprovedTool(
       return { ok: true, summary: `AI mode set to ${mode.toUpperCase()}` };
     }
 
+    case "safe_search_files": {
+      const q = String(args.query ?? "").trim();
+      const folder = args.folder ? String(args.folder) : undefined;
+      const hits = await safeSearchFiles(
+        q,
+        folder,
+        ctx.assistantConfig.allowlistedDirectories ?? [],
+        15
+      );
+      return {
+        ok: true,
+        summary:
+          hits.length === 0
+            ? `No files matched '${q}' in allowlisted folders.`
+            : `Found ${hits.length} file(s): ${hits
+                .slice(0, 5)
+                .map((h) => h.name)
+                .join(", ")}`,
+        data: hits,
+      };
+    }
+
+    case "safe_create_files": {
+      const folder = String(args.folder ?? "Desktop");
+      const filename = String(args.filename ?? `note_${Date.now()}.txt`);
+      const content = String(args.content ?? "");
+      const res = await safeCreateFiles(
+        [{ folder, filename, content }],
+        ctx.assistantConfig.allowlistedDirectories ?? []
+      );
+      return {
+        ok: true,
+        summary: `Created safely (no overwrite): ${res.createdPaths.join(", ")}`,
+        data: res,
+      };
+    }
+
+    case "clean_old_temp_files": {
+      const res = await cleanOldTempFiles();
+      return {
+        ok: true,
+        summary: `Cleaned ${res.filesDeleted} file(s) (${res.bytesFreedMb} MB freed, ${res.skippedLockedCount} locked skipped)`,
+        data: res,
+      };
+    }
+
+    case "move_widget": {
+      const widgetId = String(args.widgetId ?? "smartwatch-dock");
+      await moveWidgetLayout({
+        widgetId,
+        x: typeof args.x === "number" ? args.x : undefined,
+        y: typeof args.y === "number" ? args.y : undefined,
+        visible: typeof args.visible === "boolean" ? args.visible : undefined,
+      });
+      return { ok: true, summary: `Updated layout for '${widgetId}' via layout.json` };
+    }
+
+    case "switch_layout": {
+      const preset = String(args.preset ?? "default");
+      await switchLayoutPreset(preset);
+      return { ok: true, summary: `Switched desktop layout preset to '${preset}'` };
+    }
+
+    case "launch_space_dock": {
+      const q = String(args.name ?? "").trim().toLowerCase();
+      const spaces = await listSpaceDocks();
+      const match =
+        spaces.find((s) => s.name.toLowerCase().includes(q)) ?? spaces[0];
+      if (!match) {
+        return { ok: false, summary: "No Space Dock workspace found" };
+      }
+      for (const site of match.sites) {
+        await launchTarget(site.url);
+      }
+      return {
+        ok: true,
+        summary: `Opened '${match.name}' workspace (${match.sites.length} site(s))`,
+      };
+    }
+
+    case "widget_storage_read": {
+      const wid = args.widgetId ? String(args.widgetId) : undefined;
+      const store = await widgetStorageGetAll(wid);
+      return {
+        ok: true,
+        summary: `Read widget storage (${Object.keys(store).length} widget bucket(s))`,
+        data: store,
+      };
+    }
+
+    case "widget_storage_write": {
+      const wid = String(args.widgetId ?? "");
+      const key = String(args.key ?? "state");
+      if (!wid) return { ok: false, summary: "Missing widgetId" };
+      await widgetStorageSet(wid, key, args.value ?? {});
+      return { ok: true, summary: `Updated widget '${wid}' storage key '${key}'` };
+    }
+
+    case "list_windows_notifications": {
+      const snap = await getWindowsNotifications(false);
+      return {
+        ok: true,
+        summary:
+          snap.items.length === 0
+            ? `No active notifications (access: ${snap.accessStatus})`
+            : `${snap.items.length} notification(s): ${snap.items
+                .slice(0, 3)
+                .map((n) => `${n.appName}: ${n.title}`)
+                .join(" | ")}`,
+        data: snap.items,
+      };
+    }
+
+    case "summarize_gmail_inbox": {
+      const token = ctx.assistantConfig.gmailAccessToken ?? "";
+      const msgs = await fetchGmailMessages(token, 6);
+      const res = await summarizeGmailQuarantined(
+        ctx.assistantConfig,
+        msgs,
+        `gmail-${Date.now()}`
+      );
+      return {
+        ok: true,
+        summary: `[Quarantined tools:[]] ${res.summary}`,
+        data: res,
+      };
+    }
+
     default:
       return { ok: false, summary: `Unknown tool '${toolName}'` };
   }
@@ -1555,6 +1824,18 @@ export function tryParseDirectToolPlan(
         toolName: "unpin_app_from_bottom_dock",
         arguments: { query: argStr },
       };
+    }
+    if (lc === "clean" || lc === "temp") {
+      return { toolName: "clean_old_temp_files", arguments: {} };
+    }
+    if (lc === "gmail" || lc === "inbox") {
+      return { toolName: "summarize_gmail_inbox", arguments: {} };
+    }
+    if (lc === "notif" || lc === "notifications") {
+      return { toolName: "list_windows_notifications", arguments: {} };
+    }
+    if (lc === "space" && argStr) {
+      return { toolName: "launch_space_dock", arguments: { name: argStr } };
     }
     if (lc === "power" && argStr) {
       return { toolName: "power_action", arguments: { action: argStr } };

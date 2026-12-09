@@ -9,18 +9,25 @@ use crate::state::DockAppItem;
 
 #[cfg(target_os = "windows")]
 use windows::{
-    core::{PCWSTR, PWSTR},
+    core::{Interface, PCWSTR, PWSTR},
     Win32::Foundation::HWND,
     Win32::Graphics::Gdi::{
         DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BI_RGB, BITMAP, BITMAPINFO,
         BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
     },
     Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL,
+    Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, STGM_READ,
+    },
     Win32::UI::Controls::Dialogs::{
         GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
         OPENFILENAMEW,
     },
-    Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON},
+    Win32::UI::Shell::{
+        IShellLinkW, SHGetFileInfoW, ShellLink, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
+        SLGP_RAWPATH,
+    },
     Win32::UI::WindowsAndMessaging::{
         DestroyIcon, GetIconInfo, PrivateExtractIconsW, HICON, ICONINFO,
     },
@@ -81,9 +88,24 @@ pub fn resolve_target_path(target: &str) -> Option<PathBuf> {
     if trimmed.is_empty()
         || trimmed.starts_with("http://")
         || trimmed.starts_with("https://")
-        || trimmed.starts_with("ms-")
         || trimmed.starts_with("shell:")
     {
+        return None;
+    }
+
+    if trimmed.to_lowercase().starts_with("ms-settings:") {
+        if let Ok(sys_root) = std::env::var("SystemRoot") {
+            let settings_exe = PathBuf::from(&sys_root)
+                .join("ImmersiveControlPanel")
+                .join("SystemSettings.exe");
+            if settings_exe.is_file() {
+                return Some(settings_exe);
+            }
+        }
+        return None;
+    }
+
+    if trimmed.starts_with("ms-") {
         return None;
     }
 
@@ -177,9 +199,85 @@ pub fn hydrate_missing_icons(items: &mut [DockAppItem]) {
 }
 
 #[cfg(target_os = "windows")]
-fn extract_windows_icon_png(path: &Path) -> Option<String> {
-    let path_str = path.to_string_lossy().to_string();
-    let ext = path
+fn expand_common_env_vars(raw: &str) -> String {
+    let mut out = raw.trim().to_string();
+    for var in [
+        "SystemRoot",
+        "WINDIR",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "USERPROFILE",
+    ] {
+        if let Ok(val) = std::env::var(var) {
+            let token = format!("%{var}%");
+            if let Some(pos) = out.to_lowercase().find(&token.to_lowercase()) {
+                out.replace_range(pos..pos + token.len(), &val);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_lnk_icon_source(lnk_path: &Path) -> Option<(PathBuf, i32)> {
+    unsafe {
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let result = (|| {
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+            let pf: IPersistFile = link.cast().ok()?;
+            let wide_lnk: Vec<u16> = lnk_path
+                .to_string_lossy()
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            pf.Load(PCWSTR(wide_lnk.as_ptr()), STGM_READ).ok()?;
+
+            let mut icon_buf = [0u16; 260];
+            let mut icon_idx = 0i32;
+            if link.GetIconLocation(&mut icon_buf, &mut icon_idx).is_ok() {
+                let nul = icon_buf.iter().position(|&c| c == 0).unwrap_or(icon_buf.len());
+                let raw_icon = String::from_utf16_lossy(&icon_buf[..nul]);
+                let expanded = expand_common_env_vars(&raw_icon);
+                if !expanded.is_empty() {
+                    let p = PathBuf::from(&expanded);
+                    if p.is_file() {
+                        return Some((p, icon_idx));
+                    }
+                }
+            }
+
+            let mut target_buf = [0u16; 260];
+            if link
+                .GetPath(&mut target_buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)
+                .is_ok()
+            {
+                let nul = target_buf.iter().position(|&c| c == 0).unwrap_or(target_buf.len());
+                let raw_target = String::from_utf16_lossy(&target_buf[..nul]);
+                let expanded = expand_common_env_vars(&raw_target);
+                if !expanded.is_empty() {
+                    let p = PathBuf::from(&expanded);
+                    if p.is_file() {
+                        return Some((p, 0));
+                    }
+                }
+            }
+            None
+        })();
+        if com.is_ok() {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn extract_direct_binary_icon(target_file: &Path, icon_index: i32, allow_shgfi_fallback: bool) -> Option<String> {
+    let path_str = target_file.to_string_lossy().to_string();
+    let ext = target_file
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_lowercase())
@@ -188,31 +286,34 @@ fn extract_windows_icon_png(path: &Path) -> Option<String> {
     unsafe {
         let mut hicon = HICON::default();
 
-        // Try PrivateExtractIconsW (48x48 crisp icon) for direct binaries
+        // Try PrivateExtractIconsW (48x48 crisp icon) directly from binary/ico — NO shortcut overlay badge!
         if matches!(ext.as_str(), "exe" | "dll" | "ico") {
             let mut fixed_path = [0u16; 260];
             let encoded: Vec<u16> = path_str.encode_utf16().collect();
             if encoded.len() < 260 {
                 fixed_path[..encoded.len()].copy_from_slice(&encoded);
-                let mut icons = [HICON::default()];
-                let mut icon_id = 0u32;
-                let count = PrivateExtractIconsW(
-                    &fixed_path,
-                    0,
-                    48,
-                    48,
-                    Some(&mut icons),
-                    Some(&mut icon_id),
-                    0,
-                );
-                if count > 0 && !icons[0].is_invalid() {
-                    hicon = icons[0];
+                for try_idx in [icon_index, 0] {
+                    let mut icons = [HICON::default()];
+                    let mut icon_id = 0u32;
+                    let count = PrivateExtractIconsW(
+                        &fixed_path,
+                        try_idx,
+                        48,
+                        48,
+                        Some(&mut icons),
+                        Some(&mut icon_id),
+                        0,
+                    );
+                    if count > 0 && !icons[0].is_invalid() {
+                        hicon = icons[0];
+                        break;
+                    }
                 }
             }
         }
 
-        // Fall back to SHGetFileInfoW (handles .lnk shortcuts and remaining binaries cleanly)
-        if hicon.is_invalid() {
+        if hicon.is_invalid() && allow_shgfi_fallback {
+            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
             let wide_path: Vec<u16> = path_str.encode_utf16().chain(std::iter::once(0)).collect();
             let mut shfi = SHFILEINFOW::default();
             let res = SHGetFileInfoW(
@@ -225,6 +326,9 @@ fn extract_windows_icon_png(path: &Path) -> Option<String> {
             if res != 0 && !shfi.hIcon.is_invalid() {
                 hicon = shfi.hIcon;
             }
+            if com.is_ok() {
+                CoUninitialize();
+            }
         }
 
         if hicon.is_invalid() {
@@ -235,6 +339,28 @@ fn extract_windows_icon_png(path: &Path) -> Option<String> {
         let _ = DestroyIcon(hicon);
         data_url
     }
+}
+
+#[cfg(target_os = "windows")]
+fn extract_windows_icon_png(path: &Path) -> Option<String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+
+    // Resolve .lnk shortcut to its actual .exe / icon resource so we NEVER get
+    // the Windows shell shortcut arrow badge overlay on Start Menu or Dock icons.
+    if ext == "lnk" {
+        if let Some((resolved_file, idx)) = resolve_lnk_icon_source(path) {
+            if let Some(clean_icon) = extract_direct_binary_icon(&resolved_file, idx, true) {
+                return Some(clean_icon);
+            }
+        }
+        return None;
+    }
+
+    extract_direct_binary_icon(path, 0, true)
 }
 
 #[cfg(target_os = "windows")]
@@ -511,13 +637,19 @@ pub fn scan_installed_apps() -> Vec<InstalledAppInfo> {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "Applications".to_string());
 
+            let path_str = path.to_string_lossy().to_string();
+            let extracted_icon = if lnk_counter < 96 {
+                extract_icon_data_url(&path_str)
+            } else {
+                None
+            };
             lnk_counter += 1;
             results.push(InstalledAppInfo {
                 id: format!("lnk-{lnk_counter}"),
                 name: stem.to_string(),
-                target: path.to_string_lossy().to_string(),
+                target: path_str,
                 category,
-                icon_data_url: None,
+                icon_data_url: extracted_icon,
             });
 
             if results.len() >= 180 {

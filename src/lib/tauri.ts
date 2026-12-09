@@ -5,23 +5,41 @@ import {
   AssistantStore,
   AudioInputDeviceInfo,
   BackgroundProcessInfo,
+  BluetoothDeviceItem,
+  ConnectionTestResult,
+  CrashBootStatus,
+  CustomWidgetRecord,
+  DetectedHardwareProfile,
+  GmailMessageSummary,
+  GmailQuarantinedSummaryResult,
+  GroqCoderResponse,
   HardwareVitals,
   InstalledAppInfo,
   LocalDateTimeInfo,
   MediaSessionInfo,
+  NotificationsSnapshot,
   OllamaHistoryMessage,
   OllamaTurnResponse,
   OpenWindowInfo,
   OverlayRect,
   PickedAppInfo,
   PowerAction,
+  PowerCountdownStatus,
+  SafeCreateFileResult,
+  SafeCreateFileSpec,
+  SafeFileEntry,
   SafetyGateDecision,
   ShellState,
+  SpaceDockWorkspace,
+  StickyNote,
   SystemStatusInfo,
+  TempCleanResult,
   TileLayout,
   ToolCallAuditEntry,
   TrainingExportResult,
   UpdateCheckResult,
+  WidgetLayoutEntry,
+  WifiNetworkItem,
 } from "../types/shell";
 
 export function formatLocalIsoDateFromDate(d: Date = new Date()): string {
@@ -220,6 +238,16 @@ export async function restoreNativeTaskbar(): Promise<void> {
   await invoke("restore_native_taskbar");
 }
 
+export async function toggleNativeTaskbar(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return await invoke<boolean>("toggle_native_taskbar_cmd");
+}
+
+export async function setNativeTaskbarHidden(hidden: boolean): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return await invoke<boolean>("set_native_taskbar_hidden_cmd", { hidden });
+}
+
 export async function quitMilkyShell(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("quit_milkyshell");
@@ -316,9 +344,13 @@ export async function listOpenWindows(): Promise<OpenWindowInfo[]> {
         title: "Task Manager",
         processName: "Taskmgr.exe",
         exePath: "C:\\Windows\\System32\\Taskmgr.exe",
+        windowClass: "TaskManagerWindow",
         iconDataUrl: null,
         isMinimized: false,
         isForeground: true,
+        progressPercent: null,
+        progressLabel: null,
+        isTransferDialog: false,
       },
     ];
   }
@@ -376,6 +408,10 @@ export async function getSystemStatus(): Promise<SystemStatusInfo> {
       bluetoothSupported: true,
       bluetoothEnabled: false,
       energySaverActive: false,
+      airplaneMode: false,
+      nightLightEnabled: false,
+      mobileHotspotEnabled: false,
+      liveCaptionsActive: false,
       brightnessSupported: true,
       brightnessPercent: 85,
       hasBattery: true,
@@ -506,6 +542,26 @@ export const DEFAULT_ASSISTANT_CONFIG: AssistantConfig = {
   confirmOverrides: {},
   customSystemPrompt:
     "You are MilkyWatch AI inside MilkyShell (Windows 11). Be ultra-concise (smartwatch style). Use tool calling directly when the user asks to inspect or control the desktop or MilkyShell widgets.",
+  modelPreset: "balanced-4gb",
+  earsModel: "faster-whisper-base-cpu",
+  voiceModel: "windows-sapi",
+  widgetCoderModel: "llama-3.3-70b-versatile",
+  temperature: 0.2,
+  topP: 0.9,
+  maxTokens: 4096,
+  pttHotkey: "Ctrl+Alt+Space",
+  pttBehavior: "hold",
+  allowFullscreenPttPill: false,
+  personalVocabulary: ["MilkyShell", "MilkyWatch", "Milky", "Ollama", "Qwen"],
+  allowlistedDirectories: [],
+  groqBaseUrl: "https://api.groq.com/openai/v1",
+  groqApiKey: "",
+  coderProvider: "groq",
+  coderBaseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+  coderApiKey: "",
+  gmailClientId: "",
+  gmailAccessToken: "",
+  gmailRefreshToken: "",
 };
 
 export const DEFAULT_ASSISTANT_STORE: AssistantStore = {
@@ -748,7 +804,8 @@ export async function assistantOllamaChat(
   history: OllamaHistoryMessage[],
   toolsSchema: unknown[],
   systemContext: string,
-  turnId: string
+  turnId: string,
+  quarantineNoTools = false
 ): Promise<OllamaTurnResponse> {
   if (!isTauriRuntime()) {
     throw new Error("Ollama native runtime is inactive in browser preview");
@@ -759,6 +816,7 @@ export async function assistantOllamaChat(
     toolsSchema,
     systemContext,
     turnId,
+    quarantineNoTools,
   });
 }
 
@@ -848,6 +906,9 @@ export async function configureVoiceListener(cfg: AssistantConfig): Promise<void
       audioInputDeviceId: cfg.audioInputDeviceId || "auto",
       micGain: cfg.micGain ?? 1.5,
       voiceSidecarUrl: cfg.voiceSidecarUrl,
+      personalVocabulary: cfg.personalVocabulary ?? [],
+      earsModel: cfg.earsModel ?? "faster-whisper-base-cpu",
+      voiceModel: cfg.voiceModel ?? "windows-sapi",
     },
   });
 }
@@ -863,17 +924,17 @@ export async function setVoiceTtsSpeaking(speaking: boolean): Promise<void> {
 }
 
 export async function getAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return "2.1.0";
+  if (!isTauriRuntime()) return "3.0.0";
   return await invoke<string>("get_app_version_cmd");
 }
 
 export async function checkForAppUpdate(): Promise<UpdateCheckResult> {
   if (!isTauriRuntime()) {
     return {
-      currentVersion: "2.1.0",
-      latestVersion: "2.1.0",
+      currentVersion: "3.0.0",
+      latestVersion: "3.0.0",
       updateAvailable: false,
-      releaseName: "MilkyShell v2.1.0",
+      releaseName: "MilkyShell v3.0.0",
       releaseNotes: "Preview mode up to date.",
       releaseUrl: "https://github.com/KarthikeyaSuppa/MilkyShell/releases",
       downloadUrl: null,
@@ -894,4 +955,416 @@ export async function downloadAndInstallUpdate(
     downloadUrl,
     assetName,
   });
+}
+
+// --- Phase 1-5 MilkyShell v3.0 Commands ---
+
+export async function getCrashBootStatus(): Promise<CrashBootStatus> {
+  if (!isTauriRuntime()) {
+    return { bootId: 1, safeLayoutMode: false, recentCrashCount: 0, reason: null };
+  }
+  return await invoke<CrashBootStatus>("get_crash_boot_status_cmd");
+}
+
+export async function exitSafeLayoutMode(): Promise<CrashBootStatus> {
+  if (!isTauriRuntime()) {
+    return { bootId: 1, safeLayoutMode: false, recentCrashCount: 0, reason: null };
+  }
+  return await invoke<CrashBootStatus>("exit_safe_layout_mode_cmd");
+}
+
+export async function triggerPanicRecovery(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("trigger_panic_recovery_cmd");
+}
+
+export async function detectHardwareProfile(): Promise<DetectedHardwareProfile> {
+  if (!isTauriRuntime()) {
+    return {
+      cpuBrand: "AMD Ryzen / Intel Core",
+      physicalCores: 8,
+      logicalCores: 16,
+      ramTotalMb: 16384,
+      ramUsedMb: 7200,
+      ramFreeMb: 9184,
+      gpuName: "NVIDIA GeForce RTX 3050 Laptop GPU",
+      vramTotalMb: 4096,
+      vramUsedMb: 256,
+      vramFreeMb: 3840,
+      gpuUtilPct: 4,
+      detectionBackend: "nvml",
+      recommendedPreset: "balanced-4gb",
+      recommendedSummary: "Balanced 4.0 GB VRAM: Whisper base int8 CPU, qwen3.5:2b Active / 0.8b Gaming",
+    };
+  }
+  return await invoke<DetectedHardwareProfile>("detect_hardware_profile_cmd");
+}
+
+export async function testLlmConnection(
+  provider: string,
+  baseUrl: string,
+  model: string,
+  apiKey?: string
+): Promise<ConnectionTestResult> {
+  if (!isTauriRuntime()) {
+    return { ok: true, message: "Preview mode ready", models: [model] };
+  }
+  return await invoke<ConnectionTestResult>("test_llm_connection_cmd", {
+    provider,
+    baseUrl,
+    model,
+    apiKey: apiKey ?? null,
+  });
+}
+
+export async function runGroqPlayground(
+  config: AssistantConfig,
+  prompt: string
+): Promise<GroqCoderResponse> {
+  return await invoke<GroqCoderResponse>("run_groq_playground_cmd", {
+    config,
+    prompt,
+  });
+}
+
+export async function runCoderPlayground(
+  config: AssistantConfig,
+  prompt: string
+): Promise<GroqCoderResponse> {
+  return await invoke<GroqCoderResponse>("run_coder_playground_cmd", {
+    config,
+    prompt,
+  });
+}
+
+export async function schedulePowerCountdown(
+  kind: "shutdown" | "sleep",
+  seconds: number,
+  force: boolean
+): Promise<PowerCountdownStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      active: true,
+      kind,
+      force,
+      totalSeconds: seconds,
+      secondsRemaining: seconds,
+      commandPreview:
+        kind === "shutdown"
+          ? `shutdown -s ${force ? "-f " : ""}-t ${seconds}`
+          : `Sleep countdown in ${seconds}s`,
+    };
+  }
+  return await invoke<PowerCountdownStatus>("schedule_power_countdown_cmd", {
+    kind,
+    seconds,
+    force,
+  });
+}
+
+export async function abortPowerCountdown(): Promise<PowerCountdownStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      active: false,
+      kind: "none",
+      force: false,
+      totalSeconds: 0,
+      secondsRemaining: 0,
+      commandPreview: "shutdown -a",
+    };
+  }
+  return await invoke<PowerCountdownStatus>("abort_power_countdown_cmd");
+}
+
+export async function getPowerCountdownStatus(): Promise<PowerCountdownStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      active: false,
+      kind: "none",
+      force: false,
+      totalSeconds: 0,
+      secondsRemaining: 0,
+      commandPreview: "No active timer",
+    };
+  }
+  return await invoke<PowerCountdownStatus>("get_power_countdown_status_cmd");
+}
+
+export async function searchNotesFts(query: string, limit = 20): Promise<StickyNote[]> {
+  if (!isTauriRuntime()) return [];
+  return await invoke<StickyNote[]>("search_notes_fts_cmd", { query, limit });
+}
+
+export async function queryAuditLogs(
+  limit = 150,
+  search?: string
+): Promise<ToolCallAuditEntry[]> {
+  if (!isTauriRuntime()) return [];
+  return await invoke<ToolCallAuditEntry[]>("query_audit_logs_cmd", {
+    limit,
+    search: search ?? null,
+  });
+}
+
+export async function loadWidgetLayouts(): Promise<WidgetLayoutEntry[]> {
+  if (!isTauriRuntime()) return [];
+  return await invoke<WidgetLayoutEntry[]>("load_widget_layouts_cmd");
+}
+
+export async function moveWidgetLayout(params: {
+  widgetId: string;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  visible?: boolean;
+  slotZone?: string;
+}): Promise<WidgetLayoutEntry[]> {
+  if (!isTauriRuntime()) return [];
+  return await invoke<WidgetLayoutEntry[]>("move_widget_layout_cmd", params);
+}
+
+export async function switchLayoutPreset(preset: string): Promise<WidgetLayoutEntry[]> {
+  if (!isTauriRuntime()) return [];
+  return await invoke<WidgetLayoutEntry[]>("switch_layout_preset_cmd", { preset });
+}
+
+export async function speakAssistantReply(
+  sidecarUrl: string,
+  text: string,
+  voiceModel: string
+): Promise<string> {
+  if (!isTauriRuntime()) return "browser";
+  return await invoke<string>("speak_assistant_reply_cmd", {
+    sidecarUrl,
+    text,
+    voiceModel,
+  });
+}
+
+export async function syncPttHotkey(
+  spec: string,
+  behavior: "hold" | "toggle",
+  allowFullscreenPill: boolean
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("sync_ptt_hotkey_cmd", { spec, behavior, allowFullscreenPill });
+}
+
+export async function scanWifiNetworks(): Promise<WifiNetworkItem[]> {
+  if (!isTauriRuntime()) return [];
+  return await invoke<WifiNetworkItem[]>("scan_wifi_networks_cmd");
+}
+
+export async function connectWifiNetwork(ssid: string): Promise<string> {
+  if (!isTauriRuntime()) return "Preview connected";
+  return await invoke<string>("connect_wifi_network_cmd", { ssid });
+}
+
+export async function listBluetoothDevices(): Promise<BluetoothDeviceItem[]> {
+  if (!isTauriRuntime()) return [];
+  return await invoke<BluetoothDeviceItem[]>("list_bluetooth_devices_cmd");
+}
+
+export async function toggleNightLight(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return await invoke<boolean>("toggle_night_light_cmd");
+}
+
+export async function toggleMobileHotspot(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return await invoke<boolean>("toggle_mobile_hotspot_cmd");
+}
+
+export async function toggleEnergySaver(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return await invoke<boolean>("toggle_energy_saver_cmd");
+}
+
+export async function toggleAirplaneMode(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return await invoke<boolean>("toggle_airplane_mode_cmd");
+}
+
+export async function toggleLiveCaptions(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return await invoke<boolean>("toggle_live_captions_cmd");
+}
+
+export async function getWindowsNotifications(
+  requestAccess = false
+): Promise<NotificationsSnapshot> {
+  if (!isTauriRuntime()) {
+    return { supported: true, accessStatus: "allowed", items: [], error: null };
+  }
+  return await invoke<NotificationsSnapshot>("get_windows_notifications_cmd", {
+    requestAccess,
+  });
+}
+
+export async function dismissWindowsNotification(id: number): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("dismiss_windows_notification_cmd", { id });
+}
+
+export async function clearWindowsNotifications(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("clear_windows_notifications_cmd");
+}
+
+export async function openWinNotifications(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("open_win_notifications_cmd");
+}
+
+export async function safeSearchFiles(
+  query: string,
+  folder?: string,
+  customRoots?: string[],
+  limit = 20
+): Promise<SafeFileEntry[]> {
+  if (!isTauriRuntime()) return [];
+  return await invoke<SafeFileEntry[]>("safe_search_files_cmd", {
+    query,
+    folder: folder ?? null,
+    customRoots: customRoots ?? [],
+    limit,
+  });
+}
+
+export async function safeCreateFiles(
+  specs: SafeCreateFileSpec[],
+  customRoots?: string[]
+): Promise<SafeCreateFileResult> {
+  if (!isTauriRuntime()) return { createdPaths: [], totalBytes: 0 };
+  return await invoke<SafeCreateFileResult>("safe_create_files_cmd", {
+    specs,
+    customRoots: customRoots ?? [],
+  });
+}
+
+export async function cleanOldTempFiles(): Promise<TempCleanResult> {
+  if (!isTauriRuntime()) {
+    return { tempDir: "%TEMP%", filesDeleted: 0, bytesFreedMb: 0, skippedLockedCount: 0 };
+  }
+  return await invoke<TempCleanResult>("clean_old_temp_files_cmd");
+}
+
+export async function listSpaceDocks(): Promise<SpaceDockWorkspace[]> {
+  if (!isTauriRuntime()) return [];
+  return await invoke<SpaceDockWorkspace[]>("list_space_docks_cmd");
+}
+
+export async function upsertSpaceDock(
+  space: SpaceDockWorkspace
+): Promise<SpaceDockWorkspace[]> {
+  if (!isTauriRuntime()) return [space];
+  return await invoke<SpaceDockWorkspace[]>("upsert_space_dock_cmd", { space });
+}
+
+export async function deleteSpaceDock(id: string): Promise<SpaceDockWorkspace[]> {
+  if (!isTauriRuntime()) return [];
+  return await invoke<SpaceDockWorkspace[]>("delete_space_dock_cmd", { id });
+}
+
+export async function authorizeGmailReadOnly(
+  clientId: string
+): Promise<[string, string | null]> {
+  return await invoke<[string, string | null]>("authorize_gmail_cmd", { clientId });
+}
+
+export async function fetchGmailMessages(
+  accessToken: string,
+  maxResults = 8
+): Promise<GmailMessageSummary[]> {
+  if (!isTauriRuntime()) return [];
+  return await invoke<GmailMessageSummary[]>("fetch_gmail_messages_cmd", {
+    accessToken,
+    maxResults,
+  });
+}
+
+export async function summarizeGmailQuarantined(
+  config: AssistantConfig,
+  emails: GmailMessageSummary[],
+  turnId: string
+): Promise<GmailQuarantinedSummaryResult> {
+  return await invoke<GmailQuarantinedSummaryResult>("summarize_gmail_quarantined_cmd", {
+    config,
+    emails,
+    turnId,
+  });
+}
+
+export async function listCustomWidgets(): Promise<CustomWidgetRecord[]> {
+  if (!isTauriRuntime()) return [];
+  return await invoke<CustomWidgetRecord[]>("list_custom_widgets_cmd");
+}
+
+export async function generateWidgetHtml(
+  config: AssistantConfig,
+  prompt: string,
+  existingHtml?: string
+): Promise<GroqCoderResponse> {
+  return await invoke<GroqCoderResponse>("generate_widget_html_cmd", {
+    config,
+    prompt,
+    existingHtml: existingHtml ?? null,
+  });
+}
+
+export async function saveCustomWidget(params: {
+  id: string;
+  title: string;
+  htmlCode: string;
+  prompt: string;
+  slotSpan?: 1 | 2;
+  allowInternet?: boolean;
+}): Promise<CustomWidgetRecord[]> {
+  if (!isTauriRuntime()) return [];
+  return await invoke<CustomWidgetRecord[]>("save_custom_widget_cmd", params);
+}
+
+export async function rollbackCustomWidget(
+  id: string,
+  targetVersion?: number
+): Promise<CustomWidgetRecord[]> {
+  if (!isTauriRuntime()) return [];
+  return await invoke<CustomWidgetRecord[]>("rollback_custom_widget_cmd", {
+    id,
+    targetVersion: targetVersion ?? null,
+  });
+}
+
+export async function updateCustomWidgetFlags(params: {
+  id: string;
+  allowInternet?: boolean;
+  isEnabled?: boolean;
+  slotSpan?: 1 | 2;
+}): Promise<CustomWidgetRecord[]> {
+  if (!isTauriRuntime()) return [];
+  return await invoke<CustomWidgetRecord[]>("update_custom_widget_flags_cmd", params);
+}
+
+export async function deleteCustomWidget(id: string): Promise<CustomWidgetRecord[]> {
+  if (!isTauriRuntime()) return [];
+  return await invoke<CustomWidgetRecord[]>("delete_custom_widget_cmd", { id });
+}
+
+export async function widgetStorageGetAll(
+  widgetId?: string
+): Promise<Record<string, Record<string, unknown>>> {
+  if (!isTauriRuntime()) return {};
+  return await invoke<Record<string, Record<string, unknown>>>("widget_storage_get_all_cmd", {
+    widgetId: widgetId ?? null,
+  });
+}
+
+export async function widgetStorageSet(
+  widgetId: string,
+  key: string,
+  value: unknown
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("widget_storage_set_cmd", { widgetId, key, value });
 }

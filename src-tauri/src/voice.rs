@@ -1,17 +1,21 @@
+use cpal::traits::{DeviceTrait, HostTrait};
+use hound::{SampleFormat, WavSpec, WavWriter};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
 };
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
+
+static SIDECAR_PROCESS: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -42,7 +46,7 @@ const TARGET_SAMPLE_RATE: u32 = 16_000;
 const FRAME_SAMPLES: usize = 320; // 20ms @ 16kHz
 const PRE_ROLL_SAMPLES: usize = 12_000; // 0.75s pre-roll so "Wake..." is never clipped
 const MAX_UTTERANCE_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * 10; // 10s max clip
-const MIN_UTTERANCE_SAMPLES: usize = TARGET_SAMPLE_RATE as usize / 3; // ~333ms minimum valid speech
+const MIN_UTTERANCE_SAMPLES: usize = TARGET_SAMPLE_RATE as usize / 4; // 250ms minimum valid speech
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -88,6 +92,12 @@ pub struct VoiceListenerConfig {
     pub audio_input_device_id: String,
     pub mic_gain: f32,
     pub voice_sidecar_url: String,
+    #[serde(default)]
+    pub personal_vocabulary: Vec<String>,
+    #[serde(default)]
+    pub ears_model: String,
+    #[serde(default)]
+    pub voice_model: String,
 }
 
 impl Default for VoiceListenerConfig {
@@ -98,8 +108,266 @@ impl Default for VoiceListenerConfig {
             audio_input_device_id: "auto".to_string(),
             mic_gain: 1.5,
             voice_sidecar_url: "http://127.0.0.1:8765".to_string(),
+            personal_vocabulary: vec![
+                "MilkyShell".to_string(),
+                "MilkyWatch".to_string(),
+                "Milky".to_string(),
+            ],
+            ears_model: "faster-whisper-base-cpu".to_string(),
+            voice_model: "windows-sapi".to_string(),
         }
     }
+}
+
+fn norm_vocab_key(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn levenshtein_chars(a: &str, b: &str) -> usize {
+    let va: Vec<char> = a.chars().collect();
+    let vb: Vec<char> = b.chars().collect();
+    if va == vb {
+        return 0;
+    }
+    if va.is_empty() {
+        return vb.len();
+    }
+    if vb.is_empty() {
+        return va.len();
+    }
+    let mut prev: Vec<usize> = (0..=vb.len()).collect();
+    for (i, &ca) in va.iter().enumerate() {
+        let mut cur = vec![i + 1];
+        for (j, &cb) in vb.iter().enumerate() {
+            let cost = if ca == cb { 0 } else { 1 };
+            let m = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost);
+            cur.push(m);
+        }
+        prev = cur;
+    }
+    prev[vb.len()]
+}
+
+fn is_vocab_mishearing(candidate_key: &str, term_key: &str) -> bool {
+    if candidate_key == term_key {
+        return true;
+    }
+    if term_key.len() < 5 || candidate_key.len().abs_diff(term_key.len()) > 2 {
+        return false;
+    }
+    let dist = levenshtein_chars(candidate_key, term_key);
+    dist <= if term_key.len() >= 8 { 2 } else { 1 }
+}
+
+/// Deterministic Personal Vocabulary Enforcement (adapted from Larkyn's vocabulary.py):
+/// replaces close phonetic / hyphenation / capitalization mis-transcriptions cleanly
+/// with the exact canonical spelling in `terms` (longest phrases matched first).
+pub fn enforce_personal_vocabulary(text: &str, terms: &[String]) -> String {
+    let mut cleaned_terms: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in terms {
+        let t = raw.trim();
+        if !t.is_empty() && seen.insert(t.to_lowercase()) {
+            cleaned_terms.push(t.to_string());
+        }
+    }
+    if text.trim().is_empty() || cleaned_terms.is_empty() {
+        return text.to_string();
+    }
+    cleaned_terms.sort_by(|a, b| {
+        b.split_whitespace()
+            .count()
+            .cmp(&a.split_whitespace().count())
+    });
+
+    let mut out = text.to_string();
+    for term in cleaned_terms {
+        let term_key = norm_vocab_key(&term);
+        if term_key.is_empty() {
+            continue;
+        }
+        let max_words = term.split_whitespace().count().max(1) + 1;
+        // Split into alternating alnum/non-alnum runs
+        let mut tokens: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        let mut cur_alnum = None::<bool>;
+        for ch in out.chars() {
+            let is_a = ch.is_ascii_alphanumeric();
+            match cur_alnum {
+                Some(prev) if prev == is_a => cur.push(ch),
+                Some(_) => {
+                    tokens.push(std::mem::take(&mut cur));
+                    cur.push(ch);
+                    cur_alnum = Some(is_a);
+                }
+                None => {
+                    cur.push(ch);
+                    cur_alnum = Some(is_a);
+                }
+            }
+        }
+        if !cur.is_empty() {
+            tokens.push(cur);
+        }
+
+        let word_pos: Vec<usize> = tokens
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, tok)| {
+                if tok.chars().all(|c| c.is_ascii_alphanumeric()) && !tok.is_empty() {
+                    Some(idx)
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        let n = word_pos.len();
+        let mut i = 0usize;
+        while i < n {
+            let mut matched = false;
+            let max_w = max_words.min(n - i);
+            for w in (1..=max_w).rev() {
+                let span = &word_pos[i..i + w];
+                let mut combined = String::new();
+                for &p in span {
+                    combined.push_str(&tokens[p]);
+                }
+                let cand_key = norm_vocab_key(&combined);
+                if cand_key.len() < 3 {
+                    continue;
+                }
+                if is_vocab_mishearing(&cand_key, &term_key) {
+                    let start = span[0];
+                    let end = span[span.len() - 1];
+                    for slot in &mut tokens[start..=end] {
+                        slot.clear();
+                    }
+                    tokens[start] = term.clone();
+                    i += w;
+                    matched = true;
+                    break;
+                }
+            }
+            if !matched {
+                i += 1;
+            }
+        }
+        out = tokens.concat();
+    }
+    out
+}
+
+/// Pure-Rust `cpal` input probe + `hound` WAV encoder for push-to-talk audio buffers.
+pub fn encode_wav_with_hound(samples: &[i16], sample_rate: u32) -> Vec<u8> {
+    let spec = WavSpec {
+        channels: 1,
+        sample_rate,
+        bits_per_sample: 16,
+        sample_format: SampleFormat::Int,
+    };
+    let mut cursor = Cursor::new(Vec::<u8>::with_capacity(44 + samples.len() * 2));
+    if let Ok(mut writer) = WavWriter::new(&mut cursor, spec) {
+        for &s in samples {
+            let _ = writer.write_sample(s);
+        }
+        let _ = writer.finalize();
+    }
+    cursor.into_inner()
+}
+
+#[allow(dead_code)]
+pub fn check_cpal_default_mic() -> Option<String> {
+    cpal::default_host()
+        .default_input_device()
+        .and_then(|d| d.name().ok())
+}
+
+/// Speaks replies via configured local TTS sidecar (`piper` / `kokoro` CPU) with automatic
+/// fallback to native Windows SAPI synthesis so replies work even without sidecar binaries.
+pub fn speak_tts_reply(sidecar_url: &str, text: &str, voice_model: &str) -> Result<String, String> {
+    let clean = text.trim();
+    if clean.is_empty() {
+        return Ok("empty".to_string());
+    }
+    // 1. Try local CPU TTS sidecar if available (Piper / Kokoro)
+    if let Some(engine) = try_sidecar_speak(sidecar_url, clean, voice_model) {
+        return Ok(engine);
+    }
+
+    // 2. Fallback cleanly to native Windows SAPI
+    #[cfg(target_os = "windows")]
+    {
+        let script = "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Rate = 1; $s.Speak([Console]::In.ReadToEnd())";
+        let mut child = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed starting Windows SAPI TTS: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(clean.as_bytes());
+        }
+        let _ = child.wait();
+        Ok("windows-sapi".to_string())
+    }
+    #[cfg(not(target_os = "windows"))]
+    Ok("noop".to_string())
+}
+
+fn try_sidecar_speak(sidecar_url: &str, text: &str, voice_model: &str) -> Option<String> {
+    let stripped = sidecar_url
+        .trim()
+        .strip_prefix("http://")
+        .or_else(|| sidecar_url.trim().strip_prefix("https://"))
+        .unwrap_or(sidecar_url.trim());
+    let host_port = stripped.split('/').next().unwrap_or("127.0.0.1:8765");
+    let resolved = if host_port.contains(':') {
+        host_port.to_string()
+    } else {
+        format!("{host_port}:80")
+    };
+    let addr: SocketAddr = resolved.to_socket_addrs().ok()?.next()?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(220)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+
+    let model_opt = if voice_model.trim().is_empty() || voice_model == "windows-sapi" {
+        serde_json::Value::Null
+    } else {
+        serde_json::Value::String(voice_model.trim().to_string())
+    };
+    let body = serde_json::json!({
+        "text": text,
+        "voice_model": model_opt
+    })
+    .to_string();
+
+    let header = format!(
+        "POST /tts/speak HTTP/1.1\r\nHost: {resolved}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(header.as_bytes()).ok()?;
+    stream.write_all(body.as_bytes()).ok()?;
+    let _ = stream.flush();
+
+    let mut raw_resp = String::new();
+    stream.read_to_string(&mut raw_resp).ok()?;
+    let (_, resp_body) = raw_resp.split_once("\r\n\r\n")?;
+    if !raw_resp.lines().next()?.contains("200") {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_str(resp_body.trim()).ok()?;
+    Some(
+        val.get("engine")
+            .and_then(|v| v.as_str())
+            .unwrap_or("sidecar-tts")
+            .to_string(),
+    )
 }
 
 pub struct VoiceRuntime {
@@ -599,10 +867,20 @@ pub fn extract_wake_and_command(raw: &str, configured_wake: &str) -> (bool, Stri
 
     let mut patterns: Vec<Vec<&str>> = vec![
         vec!["wake", "up", "milky"],
+        vec!["wakeup", "milky"],
+        vec!["wake", "u", "milky"],
+        vec!["wake", "you", "milky"],
         vec!["wake", "up", "milki"],
         vec!["wake", "up", "milk"],
         vec!["wake", "up", "daddy"],
+        vec!["wakeup", "daddy"],
+        vec!["wake", "u", "daddy"],
+        vec!["wake", "you", "daddy"],
         vec!["wake", "up", "daddy's"],
+        vec!["hey", "milky"],
+        vec!["hey", "daddy"],
+        vec!["ok", "milky"],
+        vec!["ok", "daddy"],
         vec!["hey", "wake", "up", "milky"],
         vec!["hey", "wake", "up", "daddy"],
     ];
@@ -643,7 +921,15 @@ pub fn extract_wake_and_command(raw: &str, configured_wake: &str) -> (bool, Stri
 
     // Fallback check when custom configured wake word starts inside short noise artifact
     let lower = trimmed.to_lowercase();
-    for phrase in [configured_wake.trim().to_lowercase(), "wake up milky".to_string(), "wake up daddy".to_string()] {
+    for phrase in [
+        configured_wake.trim().to_lowercase(),
+        "wake up milky".to_string(),
+        "wakeup milky".to_string(),
+        "wake up daddy".to_string(),
+        "wakeup daddy".to_string(),
+        "wake u daddy".to_string(),
+        "wake u milky".to_string(),
+    ] {
         if phrase.is_empty() {
             continue;
         }
@@ -674,11 +960,21 @@ impl SapiWorker {
         {
             let script = r#"
 Add-Type -AssemblyName System.Speech
+if ([System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers().Count -eq 0) {
+  [Console]::Out.WriteLine('NO_RECOGNIZERS')
+  [Console]::Out.Flush()
+  exit 2
+}
 $rec = $null
 try {
   $rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine ([System.Globalization.CultureInfo]::GetCultureInfo('en-US'))
 } catch {
   $rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine
+}
+if ($null -eq $rec) {
+  [Console]::Out.WriteLine('NO_RECOGNIZERS')
+  [Console]::Out.Flush()
+  exit 2
 }
 $gWake = $null
 $gWakeOnly = $null
@@ -838,38 +1134,157 @@ impl Drop for SapiWorker {
     }
 }
 
-fn try_sidecar_transcribe_bytes(
-    sidecar_url: &str,
-    wake_word: &str,
-    wav_bytes: &[u8],
-) -> Option<String> {
+fn parse_sidecar_host_port(sidecar_url: &str) -> String {
     let stripped = sidecar_url
         .trim()
         .strip_prefix("http://")
         .or_else(|| sidecar_url.trim().strip_prefix("https://"))
         .unwrap_or(sidecar_url.trim());
     let host_port = stripped.split('/').next().unwrap_or("127.0.0.1:8765");
-    let resolved = if host_port.contains(':') {
+    if host_port.contains(':') {
         host_port.to_string()
     } else {
         format!("{host_port}:80")
-    };
-    let addr: SocketAddr = resolved.to_socket_addrs().ok()?.next()?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(220)).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(12)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(4)));
+    }
+}
 
-    let encoded_wake: String = wake_word
+fn is_loopback_host_port(host_port: &str) -> bool {
+    let host = host_port.split(':').next().unwrap_or("");
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+pub fn is_sidecar_healthy(sidecar_url: &str) -> bool {
+    let resolved = parse_sidecar_host_port(sidecar_url);
+    let Ok(mut addrs) = resolved.to_socket_addrs() else {
+        return false;
+    };
+    let Some(addr) = addrs.next() else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(180)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+    let req = format!("GET /health HTTP/1.1\r\nHost: {resolved}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut resp = String::new();
+    let _ = stream.read_to_string(&mut resp);
+    resp.contains("200")
+}
+
+fn resolve_sidecar_python_and_script() -> Option<(PathBuf, PathBuf)> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd.clone());
+        if let Some(p) = cwd.parent() {
+            roots.push(p.to_path_buf());
+            if let Some(gp) = p.parent() {
+                roots.push(gp.to_path_buf());
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for anc in exe.ancestors().skip(1).take(5) {
+            roots.push(anc.to_path_buf());
+        }
+    }
+
+    for root in roots {
+        let dir = root.join("assistant-sidecar");
+        let script = dir.join("server.py");
+        if script.exists() {
+            let venv_py = dir.join(".venv").join("Scripts").join("python.exe");
+            let py = if venv_py.exists() {
+                venv_py
+            } else {
+                PathBuf::from("python")
+            };
+            return Some((py, script));
+        }
+    }
+    None
+}
+
+pub fn ensure_voice_sidecar_started(sidecar_url: &str) -> bool {
+    let resolved = parse_sidecar_host_port(sidecar_url);
+    if !is_loopback_host_port(&resolved) {
+        return false;
+    }
+    if is_sidecar_healthy(sidecar_url) {
+        return true;
+    }
+    let lock = SIDECAR_PROCESS.get_or_init(|| Mutex::new(None));
+    let Ok(mut guard) = lock.lock() else {
+        return false;
+    };
+    if let Some(child) = guard.as_mut() {
+        if let Ok(None) = child.try_wait() {
+            return true;
+        }
+    }
+    let Some((py, script)) = resolve_sidecar_python_and_script() else {
+        return false;
+    };
+    let mut cmd = Command::new(&py);
+    if let Some(parent) = script.parent() {
+        cmd.current_dir(parent);
+    }
+    cmd.arg(&script)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    if let Ok(child) = cmd.spawn() {
+        *guard = Some(child);
+        return true;
+    }
+    false
+}
+
+pub fn stop_voice_sidecar() {
+    if let Some(lock) = SIDECAR_PROCESS.get() {
+        if let Ok(mut guard) = lock.lock() {
+            if let Some(mut child) = guard.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+fn encode_query_param(input: &str) -> String {
+    input
         .bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
             b' ' => "%20".to_string(),
             other => format!("%{other:02X}"),
         })
-        .collect();
+        .collect()
+}
+
+fn try_sidecar_transcribe_bytes(
+    sidecar_url: &str,
+    wake_word: &str,
+    model_size: &str,
+    wav_bytes: &[u8],
+) -> Option<String> {
+    let resolved = parse_sidecar_host_port(sidecar_url);
+    let addr: SocketAddr = resolved.to_socket_addrs().ok()?.next()?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(320)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(4)));
+
+    let encoded_wake = encode_query_param(wake_word);
+    let encoded_model = encode_query_param(if model_size.trim().is_empty() { "base.en" } else { model_size.trim() });
 
     let header = format!(
-        "POST /stt/transcribe_bytes?wake_word={encoded_wake} HTTP/1.1\r\nHost: {resolved}\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST /stt/transcribe_bytes?wake_word={encoded_wake}&model_size={encoded_model} HTTP/1.1\r\nHost: {resolved}\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         wav_bytes.len()
     );
     stream.write_all(header.as_bytes()).ok()?;
@@ -1025,6 +1440,7 @@ fn transcribe_and_dispatch(
     runtime: &Arc<VoiceRuntime>,
     app: &AppHandle,
     sapi_opt: &mut Option<SapiWorker>,
+    sapi_unavailable: &mut bool,
     samples: Vec<i16>,
     device_name: &str,
     device_kind: &str,
@@ -1033,7 +1449,16 @@ fn transcribe_and_dispatch(
     was_ptt_or_armed: bool,
 ) {
     let normalized = normalize_speech_pcm16(&samples);
-    let wav_bytes = encode_wav_pcm16(&normalized, TARGET_SAMPLE_RATE);
+    let wav_bytes = if normalized.is_empty() {
+        encode_wav_pcm16(&normalized, TARGET_SAMPLE_RATE)
+    } else {
+        let hound_wav = encode_wav_with_hound(&normalized, TARGET_SAMPLE_RATE);
+        if hound_wav.len() >= 44 {
+            hound_wav
+        } else {
+            encode_wav_pcm16(&normalized, TARGET_SAMPLE_RATE)
+        }
+    };
 
     emit_telemetry(
         app,
@@ -1049,36 +1474,91 @@ fn transcribe_and_dispatch(
         },
     );
 
-    let (raw_text, engine, conf) =
-        if let Some(sidecar_txt) = try_sidecar_transcribe_bytes(&cfg.voice_sidecar_url, &cfg.wake_word, &wav_bytes) {
-            (sidecar_txt, "Whisper Sidecar".to_string(), 0.92)
-        } else {
+    let vocab_hint = if cfg.personal_vocabulary.is_empty() {
+        cfg.wake_word.clone()
+    } else {
+        format!("{}, {}", cfg.wake_word, cfg.personal_vocabulary.join(", "))
+    };
+
+    let (raw_text, engine, conf) = if let Some(sidecar_txt) =
+        try_sidecar_transcribe_bytes(&cfg.voice_sidecar_url, &vocab_hint, &cfg.ears_model, &wav_bytes)
+    {
+        (sidecar_txt, format!("Whisper ({})", cfg.ears_model), 0.92)
+    } else {
+        let spawned_sidecar = ensure_voice_sidecar_started(&cfg.voice_sidecar_url);
+        if !*sapi_unavailable {
             let wav_path = std::env::temp_dir().join("milkyshell_voice_utt.wav");
-            if fs::write(&wav_path, &wav_bytes).is_err() {
-                return;
-            }
-            if sapi_opt.is_none() {
-                if let Ok(worker) = SapiWorker::spawn(&cfg.wake_word) {
-                    *sapi_opt = Some(worker);
-                }
-            }
-            let mut recognized = (String::new(), 0.0f32);
-            if let Some(worker) = sapi_opt.as_mut() {
-                match worker.recognize_wav(&cfg.wake_word, &wav_path) {
-                    Ok(res) => recognized = res,
-                    Err(_) => {
-                        *sapi_opt = None;
+            if fs::write(&wav_path, &wav_bytes).is_ok() {
+                if sapi_opt.is_none() {
+                    match SapiWorker::spawn(&cfg.wake_word) {
+                        Ok(worker) => *sapi_opt = Some(worker),
+                        Err(_) => *sapi_unavailable = true,
                     }
                 }
+                let mut recognized = (String::new(), 0.0f32);
+                if let Some(worker) = sapi_opt.as_mut() {
+                    match worker.recognize_wav(&cfg.wake_word, &wav_path) {
+                        Ok(res) => recognized = res,
+                        Err(_) => {
+                            *sapi_opt = None;
+                        }
+                    }
+                }
+                let _ = fs::remove_file(&wav_path);
+                if !recognized.0.is_empty() {
+                    (recognized.0, "Windows SAPI (Native)".to_string(), recognized.1)
+                } else {
+                    if *sapi_unavailable {
+                        emit_telemetry(
+                            app,
+                            VoiceTelemetryEvent {
+                                state: "error".to_string(),
+                                rms: 0.0,
+                                peak: 0.0,
+                                device_id: device_id.to_string(),
+                                device_name: device_name.to_string(),
+                                device_kind: device_kind.to_string(),
+                                engine: "STT Booting".to_string(),
+                                error_message: Some(if spawned_sidecar {
+                                    "Starting Whisper voice sidecar on 127.0.0.1:8765...".to_string()
+                                } else {
+                                    "Voice sidecar offline & Windows SAPI unavailable".to_string()
+                                }),
+                            },
+                        );
+                    }
+                    return;
+                }
+            } else {
+                return;
             }
-            let _ = fs::remove_file(&wav_path);
-            (recognized.0, "Windows SAPI (Native)".to_string(), recognized.1)
-        };
+        } else {
+            emit_telemetry(
+                app,
+                VoiceTelemetryEvent {
+                    state: "error".to_string(),
+                    rms: 0.0,
+                    peak: 0.0,
+                    device_id: device_id.to_string(),
+                    device_name: device_name.to_string(),
+                    device_kind: device_kind.to_string(),
+                    engine: "STT Booting".to_string(),
+                    error_message: Some(if spawned_sidecar {
+                        "Starting Whisper voice sidecar on 127.0.0.1:8765...".to_string()
+                    } else {
+                        "Voice sidecar offline & Windows SAPI unavailable".to_string()
+                    }),
+                },
+            );
+            return;
+        }
+    };
 
-    let clean_raw = raw_text.trim().to_string();
-    if clean_raw.is_empty() {
+    let raw_trimmed = raw_text.trim().to_string();
+    if raw_trimmed.is_empty() {
         return;
     }
+    let clean_raw = enforce_personal_vocabulary(&raw_trimmed, &cfg.personal_vocabulary);
 
     let (wake_hit, remainder) = extract_wake_and_command(&clean_raw, &cfg.wake_word);
 
@@ -1108,7 +1588,7 @@ fn transcribe_and_dispatch(
 
     if wake_hit {
         if remainder.is_empty() {
-            runtime.arm_wake_window(Duration::from_secs(10));
+            runtime.arm_wake_window(Duration::from_secs(12));
             let _ = app.emit_to(
                 "desktop-canvas",
                 "milkyshell:voice-transcript",
@@ -1137,6 +1617,20 @@ fn transcribe_and_dispatch(
                 },
             );
         }
+    } else {
+        let _ = app.emit_to(
+            "desktop-canvas",
+            "milkyshell:voice-transcript",
+            VoiceTranscriptEvent {
+                kind: "heard".to_string(),
+                text: clean_raw.clone(),
+                raw_text: clean_raw,
+                wake_matched: false,
+                device_name: device_name.to_string(),
+                engine,
+                confidence: conf,
+            },
+        );
     }
 }
 
@@ -1151,6 +1645,10 @@ fn run_capture_worker(runtime: Arc<VoiceRuntime>, app: AppHandle) {
     unsafe {
         let com = CoInitializeEx(None, COINIT_MULTITHREADED);
         let mut sapi_worker: Option<SapiWorker> = None;
+        let mut sapi_unavailable = false;
+        if let Ok(cfg) = runtime.config.lock().map(|g| g.clone()) {
+            let _ = ensure_voice_sidecar_started(&cfg.voice_sidecar_url);
+        }
 
         while !runtime.stop_signal.load(Ordering::SeqCst) {
             let cfg = runtime
@@ -1299,6 +1797,7 @@ fn run_capture_worker(runtime: Arc<VoiceRuntime>, app: AppHandle) {
                             &runtime,
                             &app,
                             &mut sapi_worker,
+                            &mut sapi_unavailable,
                             captured,
                             &capture.device_name,
                             &capture.device_kind,
@@ -1351,7 +1850,7 @@ fn run_capture_worker(runtime: Arc<VoiceRuntime>, app: AppHandle) {
                         continue;
                     }
 
-                    let thresh = (ambient_rms * 2.55).clamp(0.011, 0.12);
+                    let thresh = (ambient_rms * 2.35).clamp(0.0085, 0.09);
                     let is_voiced = rms > thresh;
 
                     if ptt_now {
@@ -1394,6 +1893,7 @@ fn run_capture_worker(runtime: Arc<VoiceRuntime>, app: AppHandle) {
                                     &runtime,
                                     &app,
                                     &mut sapi_worker,
+                                    &mut sapi_unavailable,
                                     captured,
                                     &capture.device_name,
                                     &capture.device_kind,
@@ -1556,6 +2056,22 @@ mod tests {
             extract_wake_and_command("just random youtube audio", "Wake up Milky"),
             (false, "just random youtube audio".to_string())
         );
+    }
+
+    #[test]
+    fn enforces_personal_vocabulary_deterministically() {
+        let vocab = vec![
+            "MilkyShell".to_string(),
+            "PostgreSQL".to_string(),
+            "eClinicalWorks".to_string(),
+        ];
+        let fixed = enforce_personal_vocabulary(
+            "Open milki shell and check e clinical works query",
+            &vocab,
+        );
+        assert!(fixed.contains("MilkyShell"));
+        assert!(fixed.contains("eClinicalWorks"));
+        let _ = check_cpal_default_mic();
     }
 
     #[test]

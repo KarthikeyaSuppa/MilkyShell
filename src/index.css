@@ -1,6 +1,6 @@
 :root {
-  --taskbar-height: 62px;
-  --top-gap: calc(var(--taskbar-height) / 2);
+  --taskbar-height: clamp(50px, 5.8vh, 62px);
+  --top-gap: clamp(28px, 3.4vh, 34px);
   --accent-primary: #5e7cff;
   --accent-glow: rgba(94, 124, 255, 0.45);
   --glass-bg: linear-gradient(

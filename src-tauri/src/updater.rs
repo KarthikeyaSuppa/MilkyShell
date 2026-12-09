@@ -284,12 +284,13 @@ mod tests {
         assert!(is_newer_semver("1.0.0", "v2.1.0"));
         assert!(is_newer_semver("2.1.0", "v2.1.1"));
         assert!(is_newer_semver("2.1.0", "v2.2.0"));
+        assert!(is_newer_semver("2.1.0", "v3.0.0"));
     }
 
     #[test]
     fn enforces_trusted_github_asset_urls() {
         assert!(is_trusted_github_asset_url(
-            "https://github.com/KarthikeyaSuppa/MilkyShell/releases/download/v2.1.0/MilkyShell_2.1.0_x64-setup.exe"
+            "https://github.com/KarthikeyaSuppa/MilkyShell/releases/download/v3.0.0/MilkyShell_3.0.0_x64-setup.exe"
         ));
         assert!(is_trusted_github_asset_url(
             "https://objects.githubusercontent.com/github-production-release-asset/1234/app.msi"
